@@ -127,8 +127,6 @@ workflow GENOME_PIPELINE {
         def input_file = file(params.input_fgz)
         def root_name  = params.nametag?.trim() ? params.nametag.trim() : input_file.simpleName
 
-        ch_input = Channel.of( tuple(root_name, input_file) )
-
         def assembly_file = params.assembly?.trim() ? file(params.assembly) : null
 
         if (assembly_file && !assembly_file.exists()) {

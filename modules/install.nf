@@ -376,6 +376,7 @@ workflow INSTALL_ENVS {
      */
 
     def environmentNames = [
+        'bedtools',
         'myloasm',
         'mapping',
         'metabat2',
