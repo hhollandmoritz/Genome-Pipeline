@@ -32,6 +32,13 @@
 ## usually can be 'normal' but might want large in compute_zone2 or longjobs.
 #SBATCH --partition=compute_zone2,normal 
 
+## Dependency (in case you want to line up multiple runs)
+## replace the number after the colon with the job you want this one
+## to depend on.
+#SBATCH --dependency=afterany:3299359 # runs as soon as job ends, no matter the reason
+##SBATCH --dependency=afterok:3299359 # only runs if job is successful
+##SBATCH --dependency=afternotok:3299359 # only runs if job is unsuccessful
+
 ## Load the appropriate modules or software first
 module purge # clears any existing software
 
@@ -72,9 +79,10 @@ nextflow run main.nf \
     -profile slurm \
     -c "$GENOME_HOME/conf/zest.config" \
     --samplesheet "$HOME/incendi/genome_samplesheet.csv" \
-    --outdir "$HOME/incendi/Genome_results" \
+    --outdir "$HOME/incendi/Genome_results_fresher" \
     --db_dir "$HOME/Genome-Pipeline/refdbs" \
-    --gvclass_bins_per_job 10 \
-    --threads_gvclass 24 \
+    --gvclass_bins_per_job 3 \
+    --threads_gvclass 12 \
     --gvclass_max_bin_size_mb 50 \
-    -resume
+#    -resume \
+    -with-trace -with-report -with-timeline
