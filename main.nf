@@ -100,10 +100,10 @@ workflow GENOME_PIPELINE {
         def rows = sheet_file.splitCsv(header: true)
 
         def parsed = rows.collect { row ->
-            if (!row.fastq?.trim()) error("samplesheet row missing 'fastq': ${row}")
+            if (!row.reads?.trim()) error("samplesheet row missing 'reads': ${row}")
 
-            def reads_file = file(row.fastq)
-            if (!reads_file.exists()) error("reads file not found: ${row.fastq}")
+            def reads_file = file(row.reads)
+            if (!reads_file.exists()) error("reads file not found: ${row.reads}")
 
             def sample_name = reads_file.simpleName
 

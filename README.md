@@ -250,12 +250,14 @@ convention this repo follows. CheckM1's database is only downloaded when
 ## Samplesheet format (multi-sample mode)
 
 ```csv
-fastq,assembly
+reads,assembly
 data/sample01.fastq.gz,
 data/sample02.fastq.gz,data/sample02_hifiasm_assembly.fa
 data/sample03.fastq.gz,
+data/sample04.bam,
+data/sample05.bam,data/sample05_assembly.fa
 ```
-Sample name = `fastq_file.simpleName`. No per-row name override in
+Sample name = `reads_file.simpleName`. No per-row name override in
 samplesheet mode.
 
 ## Read type: PacBio HiFi vs. ONT
