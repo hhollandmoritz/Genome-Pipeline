@@ -34,61 +34,112 @@ process GVCLASS_SETUP {
 
 
 /*
- * FNA_PREP now takes dRep's single output directly - no more separate
- * metabat/remag/semibin-unzipped inputs to merge, since there's only one
- * bin source per sample now. Oversized-bin subsampling logic is unchanged.
+ * FNA_PREP prepares drep's output for GVCLASS. It breaks large bins into
+ * smaller sub-samples and splits bins into separate folders so that 
+ * gvclass can run them on separate nodes, increasing capacity on high
+ * compute systems.
  */
+
 process FNA_PREP {
     tag "$root"
-    label 'gvclass'
-    conda "bioconda::genometools-genometools"
+    label 'small'
+    conda "${projectDir}/envs/genometools.yml"
 
     input:
     tuple val(root), path(derep_dir)
 
     output:
-    tuple val(root), path("fna_prepped"), emit: fna_dir
-    path "subsampled_bins.tsv", emit: subsampled, optional: true
+    tuple val(root), path("fna_prepped/*"), emit: fna_dirs
+    path "subsampled_bins.tsv", emit: subsampled
 
     script:
     """
-    mkdir -p fna_prepped
+    set -euo pipefail
+    shopt -s nullglob
+
+    mkdir -p fna_prepped split_work
     : > subsampled_bins.tsv
-    for bin in "${derep_dir}"/*.fa; do
+
+    max_bins=${params.gvclass_bins_per_job}
+    max_size_mb=${params.gvclass_max_bin_size_mb}
+
+    group_number=0
+    regular_count=0
+    total_bins=0
+    split_count=0
+
+    bins=( "${derep_dir}"/*.fa )
+
+    for bin in "\${bins[@]}"; do
+        # record information about bins
+        bin_name=\$(basename "\$bin")
+        bin_stem="\${bin_name%.fa}"
         size_mb=\$(du -m "\$bin" | cut -f1)
         if [ "\$size_mb" -gt ${params.gvclass_max_bin_size_mb} ]; then
-            gt splitfasta -targetsize ${params.gvclass_max_bin_size_mb}000000 "\$bin"
+            gt splitfasta -targetsize ${params.gvclass_max_bin_size_mb} "\$bin"
             mv "\$bin".* fna_prepped/ 2>/dev/null || true
             n_parts=\$(ls "\$bin".* 2>/dev/null | wc -l)
             echo -e "${root}\\t\$(basename "\$bin")\\t\${size_mb}MB\\t\${n_parts} parts" >> subsampled_bins.tsv
         else
-            cp "\$bin" fna_prepped/
+
+            # Regular bins are grouped by maximum bin count.
+            if (( regular_count % max_bins == 0 )); then
+                group_number=\$((group_number + 1))
+                printf -v group_dir \
+                    'fna_prepped/group_%03d' "\$group_number"
+                mkdir -p "\$group_dir"
+            fi
+
+            # we use symlinks rather than copying to save interrum space
+            ln -s "\$(realpath "\$bin")" "\$group_dir/\$bin_name"
+            regular_count=\$((regular_count + 1))
+
         fi
     done
+
+    rm -rf split_work
+
+    echo "FNA preparation complete for ${root}"
+    echo "Original bins: \$total_bins"
+    echo "Oversized bins: \$split_count"
+    echo "Regular groups: \$group_number"
+    echo "Output directories:"
+    find fna_prepped -mindepth 1 -maxdepth 1 -type d | sort
     """
 }
 
+/*
+* Run GVClass once on each group of bins or group of subsampled bins.   
+* GVClass output directories are emitted as "results" (merged later 
+* in MERGE_GVCLASS).
+*/
 process GVCLASS {
-    tag "$root"
+    tag "${root}:${group}"
     label 'gvclass'
-    conda "conda-forge::pixi"
-    publishDir { "${params.outdir}/${root}_gvclass" }, mode: params.publish_mode
+    conda "${projectDir}/envs/pixi_tools.yml"
+
+    publishDir {
+        "${params.outdir}/${root}_gvclass/gvclass_out"
+    }, mode: params.publish_mode,
+       saveAs: { filename -> filename.replaceFirst(/^gvclass_/, '') }
 
     input:
-    tuple val(root), path(fna_dir)
+    tuple val(root), val(group), path(fna_dir)
     val install_dir
 
     output:
-    tuple val(root), path("gvclass_summary.tsv"), emit: summary
-    path "gvclass_out", emit: gvclass_dir
-
-     script:
+    tuple val(root), path("gvclass_${group}"), emit: results
+ 
+    script:
     """
+    set -euo pipefail
+    export GVCLASS_DB="${params.db_dir}/gvclass"
     task_dir="\$(pwd)"
     cd "${install_dir}"
-    pixi run ./gvclass -o "\${task_dir}/gvclass_out" -t ${params.threads_gvclass} "\${task_dir}/${fna_dir}"
-    cd "\${task_dir}"
-    cp gvclass_out/gvclass_summary.tsv .
+    pixi run ./gvclass \
+        -o "\${task_dir}/gvclass_${group}" \
+        -t ${task.cpus} \
+        "\${task_dir}/${fna_dir}"
     """
 }
 
@@ -109,17 +160,83 @@ process COLLECT_SUBSAMPLE_REPORT {
     """
 }
 
+/*
+ * Merge all GVClass groups belonging to one sample. Keep per-group
+ * GVClass outputs, and create a combined TSV with one row per query.
+ */
+
+process MERGE_GVCLASS {
+    tag "$root"
+    label 'small'
+    publishDir { "${params.outdir}/${root}_gvclass" },
+        mode: params.publish_mode
+
+    input:
+    tuple val(root), path(gvclass_result_dirs,
+                        stageAs: 'gvclass_results/*')
+
+    output:
+    tuple val(root), path("gvclass_all_bins_summary.tsv"),
+        emit: summary
+
+    script:
+    """
+    set -euo pipefail
+
+    first=true
+    for gvclass_result_dir in gvclass_results/*; do
+        # Append each GVClass summary to the merged summary, keeping the header only once
+        if \$first; then
+            head -n 1 "\$gvclass_result_dir/gvclass_summary.tsv" > gvclass_all_bins_summary.tsv
+            first=false
+        fi
+
+        tail -n +2 "\$gvclass_result_dir/gvclass_summary.tsv" >> gvclass_all_bins_summary.tsv
+
+    done
+    """
+}
+
 workflow GVCLASS_TAXONOMY {
     take:
     derep_dir   // tuple(root, dir)
 
     main:
-    GVCLASS_SETUP()
+    ch_install_dir = Channel.value(file("${params.software_dir}/gvclass", checkIfExists: true).toAbsolutePath().toString())
     FNA_PREP(derep_dir)
-    GVCLASS(FNA_PREP.out.fna_dir, GVCLASS_SETUP.out.install_dir.first())
+    // Record the number of groups expected for each sample.
+    ch_gvclass_counts = FNA_PREP.out.fna_dirs.map { root, dirs ->
+        def group_dirs = (dirs instanceof List) ? dirs : [dirs]
+        tuple(root, group_dirs.size())
+    }
+    // Expand each sample's directory list into separate GVClass jobs.
+    ch_gvclass_groups = FNA_PREP.out.fna_dirs.flatMap { root, dirs ->
+        def group_dirs = (dirs instanceof List) ? dirs : [dirs]
+
+        group_dirs.collect { dir ->
+            tuple(root, dir.name, dir)
+        }
+    }
+    // run gvclass on each group of bins (or subsampled bins)
+    GVCLASS(ch_gvclass_groups, ch_install_dir)
+
+    // Merge each sample as soon as all its groups complete.
+    ch_gvclass_results = GVCLASS.out.results
+        .combine(ch_gvclass_counts, by: 0)
+        .map { root, result_dir, count ->
+            tuple(groupKey(root, count), result_dir)
+        }
+        .groupTuple()
+        .map { key, result_dirs ->
+            tuple(key.getGroupTarget(), result_dirs)
+        }
+    // Collect all GVClass results and merge them into a summary file
+    MERGE_GVCLASS(ch_gvclass_results)
+
+    // Collect the oversized-bin reports (has list of bins that were subsampled, 
+    // and the names of the subsamples)
     COLLECT_SUBSAMPLE_REPORT(FNA_PREP.out.subsampled.collect())
 
     emit:
-    gvclass_dir = GVCLASS.out.gvclass_dir
-    summary     = GVCLASS.out.summary   // feeds REPORT directly
+    summary     = MERGE_GVCLASS.out.summary   // feeds REPORT directly
 }
