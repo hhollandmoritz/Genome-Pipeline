@@ -75,45 +75,11 @@ process FNA_PREP {
         bin_name=\$(basename "\$bin")
         bin_stem="\${bin_name%.fa}"
         size_mb=\$(du -m "\$bin" | cut -f1)
-
-        total_bins=\$((total_bins + 1))
-
-        # Split the oversized bins into smaller fragments
-        # place in folders called "split_<bin_stem>"
-        if (( size_mb > max_size_mb )); then
-
-            # Make directory for split bins
-            split_dir="fna_prepped/split_\${bin_stem}"
-            mkdir -p "\$split_dir"
-
-            # Make a symlink to bin that we will split (gt will preserve the original bin file)
-            local_bin="split_work/\$bin_name"
-            ln -s "\$(realpath "\$bin")" "\$local_bin"
-
-            gt splitfasta -targetsize "\$max_size_mb" "\$local_bin"
-
-            fragments=( "\$local_bin".* )
-            n_parts=\${#fragments[@]}
-
-            # Rename fragments to valid FASTA extensions.
-            part=0
-            for fragment in "\${fragments[@]}"; do
-                part=\$((part + 1))
-                printf -v part_name '%s_part_%03d.fa' "\$bin_stem" "\$part"
-                mv "\$fragment" "\$split_dir/\$part_name"
-            done
-
-            rm -f "\$local_bin"
-            split_count=\$((split_count + 1))
-
-            printf '%s\\t%s\\t%s\\t%s\\n' \
-                "${root}" "\$bin_name" \
-                "\${size_mb}MB" "\${n_parts} parts" \
-                >> subsampled_bins.tsv
-
-        # else -> (size_mb <= max_size_mb)
-        # Move any smaller bins into groups according to max_bins_per_job parameter
-        # subdirectory is called 'group'
+        if [ "\$size_mb" -gt ${params.gvclass_max_bin_size_mb} ]; then
+            gt splitfasta -targetsize ${params.gvclass_max_bin_size_mb} "\$bin"
+            mv "\$bin".* fna_prepped/ 2>/dev/null || true
+            n_parts=\$(ls "\$bin".* 2>/dev/null | wc -l)
+            echo -e "${root}\\t\$(basename "\$bin")\\t\${size_mb}MB\\t\${n_parts} parts" >> subsampled_bins.tsv
         else
 
             # Regular bins are grouped by maximum bin count.
