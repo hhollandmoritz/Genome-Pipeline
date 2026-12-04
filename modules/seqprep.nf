@@ -1,4 +1,4 @@
-process BAM_TO_FASTQ {
+process BAM_TO_FASTQ_BEDTOOLS {
     tag "$root"
     label 'bamtofastq'
     conda "${projectDir}/envs/bedtools.yml"
@@ -16,5 +16,27 @@ process BAM_TO_FASTQ {
         -fq "${root}.fastq"
 
     pigz -p ${task.cpus} "${root}.fastq"
+    """
+}
+
+process BAM_TO_FASTQ_SAMTOOLS {
+    tag "$root"
+    label 'bamtofastq'
+    conda "${projectDir}/envs/mapping.yml"
+
+    input:
+    tuple val(root), path(input_bam)
+
+    output:
+    tuple val(root), path("${root}.fastq.gz"), emit: fastq
+
+    script:
+    def extra_threads = Math.max(0, task.cpus - 1)
+    """
+    samtools fastq \
+        -@ ${extra_threads} \
+        -n \
+        -o "${root}.fastq.gz" \
+        "${input_bam}"
     """
 }
