@@ -124,7 +124,7 @@ workflow GENOME_PIPELINE {
 
     } else {
         // ---- single-sample mode ----
-        def input_file = file(params.input_fgz)
+        def input_file = file(params.input_reads)
         def root_name  = params.nametag?.trim() ? params.nametag.trim() : input_file.simpleName
 
         def assembly_file = params.assembly?.trim() ? file(params.assembly) : null
