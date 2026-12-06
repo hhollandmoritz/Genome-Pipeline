@@ -36,7 +36,7 @@ process BAM_TO_FASTQ_SAMTOOLS {
     samtools fastq \
         -@ ${extra_threads} \
         -n \
-        -o "${root}.fastq.gz" \
+        -0 "${root}.fastq.gz" \
         "${input_bam}"
     """
 }
