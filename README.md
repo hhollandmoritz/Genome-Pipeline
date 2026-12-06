@@ -149,7 +149,7 @@ For example:
 
 ```bash
 nextflow run main.nf \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir results/sample01 \
   --db_dir /shared/databases/genome_pipeline \
   -resume
@@ -219,7 +219,7 @@ modules/
 
 | Param | Default | Notes |
 |---|---|---|
-| `input_fgz` | `/home/user/data/input.fastq.gz` | reads for single-sample mode |
+| `input_reads` | `/home/user/data/input.fastq.gz` | reads for single-sample mode |
 | `nametag` | `""` | sample name override (single-sample mode) |
 | `assembly` | `""` | pre-existing assembly — skips MYLOASM if given |
 | `samplesheet` | `""` | enables multi-sample mode — see below |
@@ -250,12 +250,14 @@ convention this repo follows. CheckM1's database is only downloaded when
 ## Samplesheet format (multi-sample mode)
 
 ```csv
-fastq,assembly
+reads,assembly
 data/sample01.fastq.gz,
 data/sample02.fastq.gz,data/sample02_hifiasm_assembly.fa
 data/sample03.fastq.gz,
+data/sample04.bam,
+data/sample05.bam,data/sample05_assembly.fa
 ```
-Sample name = `fastq_file.simpleName`. No per-row name override in
+Sample name = `reads_file.simpleName`. No per-row name override in
 samplesheet mode.
 
 ## Read type: PacBio HiFi vs. ONT
@@ -455,7 +457,7 @@ metabat2 binning, full GTDB-Tk + GVClass taxonomy, and SSUextract
 screening all run:
 ```bash
 nextflow run main.nf \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir    results/sample01 \
   --db_dir    refdbs \
   -resume
@@ -464,7 +466,7 @@ nextflow run main.nf \
 **2. REMAG, with bacterial rejects re-binned by SemiBin2, ignoring genome quality in dRep**
 ```bash
 nextflow run main.nf \
-  --input_fgz data/raw_reads_batch3_042.fastq.gz \
+  --input_reads data/raw_reads_batch3_042.fastq.gz \
   --outdir    results/patient_A \
   --db_dir    refdbs \
   --binner               remag \
@@ -476,7 +478,7 @@ nextflow run main.nf \
 **3. Pre-supplied assembly, SemiBin2 with two models**
 ```bash
 nextflow run main.nf \
-  --input_fgz data/sample02.fastq.gz \
+  --input_reads data/sample02.fastq.gz \
   --assembly  data/sample02_hifiasm_assembly.fa \
   --outdir    results/sample02 \
   --db_dir    refdbs \
@@ -488,7 +490,7 @@ nextflow run main.nf \
 **4. ONT reads**
 ```bash
 nextflow run main.nf \
-  --input_fgz data/ont_sample.fastq.gz \
+  --input_reads data/ont_sample.fastq.gz \
   --outdir    results/ont_sample \
   --db_dir    refdbs \
   --read_type ont \
@@ -498,7 +500,7 @@ nextflow run main.nf \
 **5. Fast preset — screening only, no full taxonomy at all**
 ```bash
 nextflow run main.nf \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir    results/sample01_fast \
   --db_dir    refdbs \
   --fast_mode true \
@@ -509,7 +511,7 @@ nextflow run main.nf \
 **6. Full taxonomy only, screening turned off**
 ```bash
 nextflow run main.nf \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir     results/sample01_full_tax_only \
   --db_dir     refdbs \
   --run_ssu_screen false \
@@ -559,7 +561,7 @@ For example, to run the pipeline using SLURM:
 ```bash
 nextflow run main.nf \
   -profile slurm \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir results/sample01 \
   -resume
 ```
@@ -583,7 +585,7 @@ Users can either manually edit the `conf/hpc.config` file or adapt an appropriat
 nextflow run main.nf \
   -profile slurm \
   -c my_cluster.config \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir results/sample01 \
   -resume
 ```
@@ -607,7 +609,7 @@ Extra configuration files can be supplied:
 nextflow run main.nf \
   -profile slurm \
   -c my_cluster.config,my_resources.config \
-  --input_fgz data/sample01.fastq.gz \
+  --input_reads data/sample01.fastq.gz \
   --outdir results/sample01 \
   -resume
 ```
@@ -676,7 +678,7 @@ all anymore — that's the confirmation.
 
 **The fix is simply to re-launch with `-resume`:**
 ```bash
-nextflow run main.nf --input_fgz ... --outdir ... --db_dir refdbs -resume
+nextflow run main.nf --input_reads ... --outdir ... --db_dir refdbs -resume
 ```
 Everything that completed successfully before the crash is reused from
 cache. The one task that was actually running when the crash happened

@@ -28,6 +28,10 @@ include {
     INSTALL_ALL
 } from './modules/install.nf'
 
+include { 
+    BAM_TO_FASTQ_BEDTOOLS
+    BAM_TO_FASTQ_SAMTOOLS
+}                            from './modules/seqprep.nf'
 include { MYLOASM }          from './modules/myloasm.nf'
 include { MAPPING }          from './modules/mapping.nf'
 include { BINNING }          from './modules/binning.nf'
@@ -96,55 +100,96 @@ workflow GENOME_PIPELINE {
         def rows = sheet_file.splitCsv(header: true)
 
         def parsed = rows.collect { row ->
-            if (!row.fastq?.trim()) error("samplesheet row missing 'fastq': ${row}")
+            if (!row.reads?.trim()) error("samplesheet row missing 'reads': ${row}")
 
-            def fastq_file = file(row.fastq)
-            if (!fastq_file.exists()) error("fastq not found: ${row.fastq}")
+            def reads_file = file(row.reads)
+            if (!reads_file.exists()) error("reads file not found: ${row.reads}")
 
-            def sample_name = fastq_file.simpleName
+            def sample_name = reads_file.simpleName
 
             def assembly_file = row.assembly?.trim() ? file(row.assembly) : null
             if (assembly_file && !assembly_file.exists()) {
                 error("assembly not found for ${sample_name}: ${row.assembly}")
             }
 
-            [sample_name, fastq_file, assembly_file]
+            [sample_name, reads_file, assembly_file]
         }
 
         def dupes = parsed.collect { it[0] }.countBy { it }.findAll { k, v -> v > 1 }.keySet()
         if (dupes) {
-            error("Duplicate sample name(s) derived from fastq filename: ${dupes.join(', ')}. Rename the input files to disambiguate.")
+            error("Duplicate sample name(s) derived from reads filename: ${dupes.join(', ')}. Rename the input files to disambiguate.")
         }
 
         ch_samples = Channel.fromList(parsed)
 
-        ch_input = ch_samples.map { sample, fastq, assembly -> tuple(sample, fastq) }
-
-        ch_needs_assembly = ch_samples
-            .filter { sample, fastq, assembly -> assembly == null }
-            .map    { sample, fastq, assembly -> tuple(sample, fastq) }
-
-        ch_has_assembly = ch_samples
-            .filter { sample, fastq, assembly -> assembly != null }
-            .map    { sample, fastq, assembly -> tuple(sample, assembly) }
-
     } else {
         // ---- single-sample mode ----
-        def input_file = file(params.input_fgz)
+        def input_file = file(params.input_reads)
         def root_name  = params.nametag?.trim() ? params.nametag.trim() : input_file.simpleName
 
-        ch_input = Channel.of( tuple(root_name, input_file) )
+        def assembly_file = params.assembly?.trim() ? file(params.assembly) : null
 
-        if (params.assembly?.trim()) {
-            def assembly_file = file(params.assembly)
-            if (!assembly_file.exists()) error("params.assembly was set but file not found: ${params.assembly}")
-            ch_needs_assembly = Channel.empty()
-            ch_has_assembly   = Channel.of( tuple(root_name, assembly_file) )
-        } else {
-            ch_needs_assembly = ch_input
-            ch_has_assembly   = Channel.empty()
+        if (assembly_file && !assembly_file.exists()) {
+            error("params.assembly was set but file not found: ${params.assembly}")
         }
+
+        ch_samples = Channel.of(
+            tuple(root_name, input_file, assembly_file)
+        )
     }
+    // ================= 0b. SEQUENCE PREPROCESSING =================
+
+    // Extract sequencing reads from the sample tuples
+    ch_raw_input = ch_samples.map {
+        sample, reads, assembly -> tuple(sample, reads)
+    }
+
+    // Separate BAM and FASTQ inputs 
+    // separation uses file extension (it's not very sophistocated)
+    ch_read_types = ch_raw_input.branch {
+        sample, reads ->
+
+        bam: reads.name.toLowerCase().endsWith('.bam')
+        fastq: reads.name.toLowerCase() ==~ /.*\.(fastq|fq)(\.gz)?$/
+
+        invalid: true // anything other than .bam, .fastq, .fq, .fastq.gz, or .fq.gz is invalid
+    }
+
+    // Reject unsupported input formats
+    ch_read_types.invalid.subscribe { sample, reads ->
+        error("Unsupported input format: ${reads}. Supply BAM or FASTQ.")
+    }
+    
+    // Convert BAM files to FASTQ
+    if (params.bamtofastq_tool == 'bedtools') {
+
+        BAM_TO_FASTQ_BEDTOOLS(ch_read_types.bam)
+        ch_converted_reads = BAM_TO_FASTQ_BEDTOOLS.out.fastq
+
+    } else if (params.bamtofastq_tool == 'samtools') {
+
+        BAM_TO_FASTQ_SAMTOOLS(ch_read_types.bam)
+        ch_converted_reads = BAM_TO_FASTQ_SAMTOOLS.out.fastq
+
+    } else {
+
+        error("Invalid value for params.bamtofastq_tool: ${params.bamtofastq_tool}. Must be 'bedtools' or 'samtools'.")
+
+    }
+
+    // Combine converted bam files and any FASTQ files
+    ch_input = ch_read_types.fastq.mix(ch_converted_reads)
+
+    // Identify samples that require assembly
+    ch_needs_assembly = ch_samples
+        .filter { sample, reads, assembly -> assembly == null }
+        .map    { sample, reads, assembly -> tuple(sample) }
+        .join(ch_input)
+
+    // Identify samples with an existing assembly
+    ch_has_assembly = ch_samples
+        .filter { sample, reads, assembly -> assembly != null }
+        .map    { sample, reads, assembly -> tuple(sample, assembly) }
 
     // ================= 1. ASSEMBLY (only for samples that need it) =================
     MYLOASM(ch_needs_assembly)
