@@ -89,11 +89,11 @@ process PREPARE_BINNING_OUTPUTS {
     def shellQuote = { value -> "'" + value.toString().replace("'", "'\"'\"'") + "'" }
     def source_args = origins.withIndex().collect { origin, index ->
         origin == 'reject_input'
-            ? "--reject-dir ${shellQuote(sources[index])}"
-            : "--candidate ${shellQuote(origin)} ${shellQuote(sources[index])}"
+            ? "--reject-dir ${shellQuote.call(sources[index])}"
+            : "--candidate ${shellQuote.call(origin)} ${shellQuote.call(sources[index])}"
     }.join(' ')
     """
-    python "${prepare_script}" --sample=${shellQuote(root)} --assembly ${shellQuote(assembly)} ${source_args}
+    python "${prepare_script}" --sample=${shellQuote.call(root)} --assembly ${shellQuote.call(assembly)} ${source_args}
     """
 }
 
