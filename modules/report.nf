@@ -5,7 +5,8 @@ process REPORT {
     publishDir "${params.outdir}", mode: params.publish_mode, overwrite: false
 
     input:
-    tuple val(root), path(checkm2_report), path(derep_dir), path(busco_summary),
+    tuple val(root), path(checkm2_report), path(derep_dir),
+        path(busco_summary, stageAs: 'busco_summary/*'),
         path(gtdbtk_summary, stageAs: 'gtdbtk_summary/*'),
         path(gvclass_summary, stageAs: 'gvclass_summary/*'),
         path(ssu_summary, stageAs: 'ssu_summary/*')

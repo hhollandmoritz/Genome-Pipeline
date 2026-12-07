@@ -3,16 +3,16 @@
  * Default steps:
  *   1. MYLOASM            - long-read assembly
  *   2. MAPPING            - minimap2 + samtools sort/index
- *   3. BINNING            - MetaBAT2, SemiBin2 (configurable models), or REMAG with reject rebinning
+ *   3. BINNING            - MetaBAT2 (default), SemiBin2, or REMAG with reject rebinning
  *   4. DEREPLICATION      - dRep on genome candidates, separately for direct REMAG and secondary bins
- *   5. CHECKM2_QC         - bacterial completeness/contamination for MetaBAT2 and SemiBin2 representatives
- *   6. BUSCO_QC           - eukaryotic QC for all representative bins
- *   7. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for MetaBAT2 and SemiBin2 representatives
- *   8. GVCLASS_TAXONOMY   - taxonomy for all representative bins and pooled unbinned contigs
+ *   5. CHECKM2_QC         - quality metrics for all representatives and the pooled unbinned input
+ *   6. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for all representatives and the unbinned input
+ *   7. BUSCO_QC           - eukaryotic QC for representatives without bacterial assignment (assignment done with gtdb-Tk)
+ *   8. GVCLASS_TAXONOMY   - taxonomy for all representatives and the pool
  *
- * CheckM2 and GTDB-Tk exclude direct REMAG representatives and include
- * eligible bins from rebinning REMAG rejects. GTDB-Tk, GVClass and whole-assembly SSU
- * screening (SSUextract or cmsearch) have independent run toggles.
+ * Unbinned contigs have separate tool outputs and bypass the genome BUSCO
+ * filter. When GTDB-Tk is disabled, BUSCO is run on all genomes.
+ * GTDB-Tk, GVClass and whole-assembly SSU screening have independent toggles.
  */
 
 nextflow.enable.dsl = 2
@@ -36,9 +36,10 @@ include { MYLOASM }          from './modules/myloasm.nf'
 include { MAPPING }          from './modules/mapping.nf'
 include { BINNING }          from './modules/binning.nf'
 include { DEREPLICATION }    from './modules/drep.nf'
-include { CHECKM2_QC }       from './modules/checkm2.nf'
-include { BUSCO_QC }         from './modules/busco.nf'
-include { GTDBTK_CLASSIFY }  from './modules/gtdbtk.nf'
+include { CHECKM2_QC; CHECKM2_QC as CHECKM2_QC_UNBINNED } from './modules/checkm2.nf'
+include { BUSCO_QC; BUSCO_QC as BUSCO_QC_UNBINNED } from './modules/busco.nf'
+include { GTDBTK_CLASSIFY; GTDBTK_CLASSIFY as GTDBTK_CLASSIFY_UNBINNED } from './modules/gtdbtk.nf'
+include { SELECT_BUSCO_GENOMES } from './modules/genome_routing.nf'
 include { GVCLASS_TAXONOMY } from './modules/gvclass.nf'
 include { CMSEARCH_EUK }     from './modules/cmsearch.nf'
 include { SSU_EXTRACT_ALL }  from './modules/cmsearch.nf'
@@ -204,20 +205,36 @@ workflow GENOME_PIPELINE {
     BINNING(ch_assembly_bam, params.binner, params.remag_reject_binner)
 
     // ================= 4. DEREPLICATION (per sample and binner group) =================
-    DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality, run_gtdbtk)
+    DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality)
 
-    // ================= 5. CHECKM2 (MetaBAT2 and SemiBin2 representatives) =================
-    CHECKM2_QC(DEREPLICATION.out.eligible_dir)
+    ch_pooled_dirs = BINNING.out.unbinned_dirs
 
-    // ================= 6. BUSCO (all bin sets, including remag) =================
-    BUSCO_QC(DEREPLICATION.out.derep_dir)
+    // ================= 5. CHECKM2 (all representatives and separate pooled input) =================
+    CHECKM2_QC(DEREPLICATION.out.derep_dir, 'checkm2')
+    CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2_unbinned')
 
-    // ================= 7. GTDB-TK (MetaBAT2 and SemiBin2 representatives) =================
+    // ================= 6. GTDB-TK (genome classifications and separate pooled classifications) =================
     ch_gtdbtk_summary = Channel.empty()
+    ch_busco_genomes = DEREPLICATION.out.derep_dir
+    ch_busco_skipped = Channel.empty()
     if (run_gtdbtk) {
-        GTDBTK_CLASSIFY(DEREPLICATION.out.eligible_dir)
+        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir, 'gtdbtk')
+        GTDBTK_CLASSIFY_UNBINNED(ch_pooled_dirs, 'gtdbtk_unbinned')
         ch_gtdbtk_summary = GTDBTK_CLASSIFY.out.summary
+
+        // Keep the genome classification join sample-keyed and independent of the pooled run.
+        ch_busco_routing = DEREPLICATION.out.derep_dir.join(ch_gtdbtk_summary, failOnDuplicate: true, failOnMismatch: true)
+        ch_busco_selector = Channel.value(file("${projectDir}/bin/select_busco_genomes.py", checkIfExists: true))
+        SELECT_BUSCO_GENOMES(ch_busco_routing, ch_busco_selector)
+        ch_busco_genomes = SELECT_BUSCO_GENOMES.out.genomes
+        ch_busco_skipped = SELECT_BUSCO_GENOMES.out.skipped
+    } else {
+        log.warn 'GTDB-Tk is disabled. All representative bins will run through both CheckM2 and BUSCO without classification filtering.'
     }
+
+    // ================= 7. BUSCO (selected genomes and separate pooled input) =================
+    BUSCO_QC(ch_busco_genomes, 'busco')
+    BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco_unbinned')
 
     // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
     ch_gvclass_summary = Channel.empty()
@@ -240,11 +257,11 @@ workflow GENOME_PIPELINE {
 
     // ---- compiled QC + taxonomy spreadsheet ----
 
-    ch_checkm2_for_report = CHECKM2_QC.out.quality_report.mix(DEREPLICATION.out.checkm2_not_run)
+    ch_busco_for_report = BUSCO_QC.out.summary.mix(ch_busco_skipped)
     ch_report_placeholder = DEREPLICATION.out.report_placeholder
 
     ch_gtdbtk_for_report = run_gtdbtk
-        ? ch_gtdbtk_summary.mix(DEREPLICATION.out.gtdbtk_not_run)
+        ? ch_gtdbtk_summary
         : ch_report_placeholder
     
     ch_gvclass_for_report = run_gvclass
@@ -255,9 +272,9 @@ workflow GENOME_PIPELINE {
         ? ch_ssu_summary
         : ch_report_placeholder
     
-    ch_report_in = ch_checkm2_for_report
+    ch_report_in = CHECKM2_QC.out.quality_report
         .join(DEREPLICATION.out.derep_dir)
-        .join(BUSCO_QC.out.summary)
+        .join(ch_busco_for_report)
         .join(ch_gtdbtk_for_report)
         .join(ch_gvclass_for_report)
         .join(ch_ssu_for_report)

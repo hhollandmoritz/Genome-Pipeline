@@ -1,3 +1,9 @@
+/*
+ * Reusable wrappers for contig depth calculation, MetaBAT2 and SemiBin2.
+ * The BINNING workflow in binning.nf selects and combines these processes
+ * and prepares their standardized genome and unbinned outputs. 
+ * New binning methods can be added here. 
+ */
 process CALCULATE_CONTIG_DEPTH {
     tag "$root"
     label 'binning'

@@ -1,14 +1,24 @@
 /*
- * Each sample runs one primary binner. With REMAG, the configured secondary
- * binner processes REMAG's filter rejects. The final unbinned FASTA in this
- * mode contains only secondary-input contigs absent from all secondary bins.
- * Standalone MetaBAT2 and SemiBin2 use the original assembly as that input.
- *
- * Genome candidates have canonical names and a manifest recording their
+ * Each sample runs one primary binner. Standalone MetaBAT2 is the default.
+ * When REMAG is turned on (it's off by default), it produces eukaryotic bins, and
+ * then sends the non-eukaryotic contigs to a second binner (metabat2 or semibin2).  
+ * The secondary binner processes REMAG's filter rejects and the unbinned FASTA 
+ * is derived from the unbinned contigs that the secondary binner fails to bin.
+
+ * Genome candidate bins are assigned stable bin IDs and a manifest recording their
  * source. BINNING emits one group per software with genome candidates.
- * dRep processes the direct REMAG and secondary groups separately.
- * Standalone binning produces at most one dRep input per sample.
- * The unbinned FASTA bypasses dRep.
+ 
+ * When Remag is run, dRep processes the direct REMAG and secondary groups separately.
+ * (based on the assumption that they Eukaryotes and Prokaryotes can be dereplicated separately). 
+ * This is different from the default behavior of when standalone binners are run. In that case, since
+ * genome taxonomic composition is unknown, dRep runs on all genomes and then the dereplicated genomes 
+ * are subsequently classified by GTDB-Tk. 
+ * The unbinned contigs are not dereplicated, and instead passed directly to classification tools (as one fasta file).
+ *
+ * BINNING selects the binner, routes REMAG rejects to the secondary binner,
+ * and coordinates standardized outputs. binners.nf contains the reusable
+ * contig-depth, MetaBAT2 and SemiBin2 process wrappers that are called by this 
+ * workflow.
  */
 include { CALCULATE_CONTIG_DEPTH; METABAT2; SEMIBIN2 } from './binners.nf'
 include { CALCULATE_CONTIG_DEPTH as CALCULATE_CONTIG_DEPTH_REJECT; METABAT2 as METABAT2_REJECT; SEMIBIN2 as SEMIBIN2_REJECT } from './binners.nf'
@@ -45,6 +55,23 @@ process REMAG {
     """
 }
 
+/*
+ * Stage the original assembly, the genome-candidate directories,
+ * and the REMAG filter-reject directory when applicable.
+ *
+ * prepare_binning_outputs.py selects the bin FASTAs and checks
+ * their contig IDs against the corresponding input. It writes uncompressed FASTAs
+ * from compressed or uncompressed inputs, names each bin by origin (binner) and 
+ * source (original file name that the binner called it),  and records the mapping 
+ * in bin_manifest.tsv. (This helps track bins through the pipeline).
+ *
+ * For standalone binning, the unbinned FASTA contains assembly contigs absent
+ * from all bins (if SemiBin2 is run, this is unbinned contigs across all models). 
+ * In REMAG mode, it contains only filter-reject contigs the secondary binner 
+ * leaves unassigned. The helper copies those records from the original assembly 
+ * and writes candidate and unbinned counts plus the genome routing status to 
+ * binning_counts.tsv.
+ */
 process PREPARE_BINNING_OUTPUTS {
     tag "$root"
     label 'binning'
@@ -164,14 +191,30 @@ workflow BINNING {
                 def origin = genome.name.split('__', 2)[0]
                 origin.replaceFirst(/^remag_reject_/, '').split('_', 2)[0]
             }
+        if (by_software.isEmpty()) {
+            log.warn "Sample ${root}: binning produced no genome bins. Skipping dRep. Check the binning settings or try a different binner."
+        }
         by_software.collect { software, bins -> tuple(root, software, bins) }
     }
-    ch_unbinned = PREPARE_BINNING_OUTPUTS.out.outputs.map { root, genomes, unbinned, counts, manifest ->
+    ch_unbinned_outputs = PREPARE_BINNING_OUTPUTS.out.outputs.map { root, genomes, unbinned, counts, manifest ->
         def unbinned_count = counts.text.readLines()[1].split('\t')[1].toInteger()
-        tuple(root, unbinned.resolve('unbinned.fa'), unbinned_count)
+        if (unbinned_count == 0) {
+            def remag_context = binner == 'remag'
+                ? ' REMAG can produce this result when there are no filter rejects or the secondary binner assigns all of them.'
+                : ''
+            log.warn "Sample ${root}: no unbinned contigs. Skipping pooled unbinned analyses. This is a highly unlikely scenario, in our expeience. We recommend reviewing the binning settings and outputs.${remag_context}"
+        }
+        tuple(root, unbinned, unbinned_count)
     }
+    ch_unbinned = ch_unbinned_outputs.map { root, directory, count ->
+        tuple(root, directory.resolve('unbinned.fa'), count)
+    }
+    ch_unbinned_dirs = ch_unbinned_outputs
+        .filter { root, directory, count -> count > 0 }
+        .map { root, directory, count -> tuple(root, directory) }
 
     emit:
-    all_bins = ch_bins       // tuple(root, software, [genome FASTAs]), nonempty sets only
-    unbinned = ch_unbinned   // tuple(root, unbinned FASTA, contig count), including zero
+    all_bins      = ch_bins           // tuple(root, software, [genome FASTAs]), nonempty sets only
+    unbinned      = ch_unbinned       // tuple(root, unbinned FASTA, contig count), including zero
+    unbinned_dirs = ch_unbinned_dirs  // tuple(root, existing unbinned directory), nonempty pools only
 }

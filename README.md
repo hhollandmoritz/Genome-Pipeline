@@ -15,17 +15,17 @@ per-bin spreadsheet.
                                   re-binned by a second, user-chosen binner
 4. DEREPLICATION                - dRep separately for each nonempty binner group
                                   [--drep_ignore_genome_quality skips CheckM entirely]
-5. CHECKM2_QC                   - quality metrics for MetaBAT2/SemiBin2 representatives
-6. BUSCO_QC                     - eukaryotic completeness QC
-7. GTDBTK_CLASSIFY              - MetaBAT2/SemiBin2 representative taxonomy [toggle]
+5. CHECKM2_QC                   - quality metrics for all representatives and the separate unbinned pool
+6. GTDBTK_CLASSIFY              - classification of all representatives and the separate pool [toggle]
+7. BUSCO_QC                     - representatives without a positive bacterial assignment, plus the pool
 8. GVCLASS_TAXONOMY             - representative bins and pooled unbinned contigs [toggle]
 9. SSU screening (SSU_EXTRACT_ALL or CMSEARCH_EUK) - 16S/18S rRNA, runs   [toggle]
-   alongside 7 & 8 by default - see Fast mode below
+   alongside 6 & 8 by default - see Fast mode below
 10. REPORT                     - compiles CheckM2 + GTDB-Tk + GVClass + SSU screening
                                   into one per-bin spreadsheet (<root>_bin_report.xlsx)
 ```
 
-Steps 7, 8, and 9 are independently toggleable, and all three run by
+Steps 6, 8, and 9 are independently toggleable, and all three run by
 default. Choose one primary binner per invocation. REMAG also uses a
 [secondary binner](#remag-reject-rebinning) on contigs it has rejected as non-eukaryotic. The pipeline prints its
 total run time when it finishes — see
@@ -207,14 +207,16 @@ modules/
                              (binner routing, normalization and provenance)
   drep.nf                   DREP, COLLECT_DEREPLICATED_GENOMES + DEREPLICATION subworkflow
                              (per-binner dereplication and per-sample representative routing)
-  checkm2.nf                CHECKM2_DB, CHECKM2 + CHECKM2_QC subworkflow
+  checkm2.nf                CHECKM2 + CHECKM2_QC subworkflow
+  genome_routing.nf         SELECT_BUSCO_GENOMES
   busco.nf                  BUSCO + BUSCO_QC subworkflow
-  gtdbtk.nf                 GTDBTK_DB, GTDBTK + GTDBTK_CLASSIFY subworkflow
+  gtdbtk.nf                 GTDBTK + GTDBTK_CLASSIFY subworkflow
   gvclass.nf                GVCLASS_SETUP, FNA_PREP, GVCLASS, COLLECT_SUBSAMPLE_REPORT + GVCLASS_TAXONOMY subworkflow
   cmsearch.nf                SSUextract (default) or legacy cmsearch, SSU screening alongside full taxonomy
   report.nf                  REPORT: compiles the final per-bin spreadsheet
 bin/
   prepare_binning_outputs.py  normalizes genome FASTAs and retains unbinned contigs
+  select_busco_genomes.py     selects representatives for genome BUSCO using GTDB-Tk
 ```
 
 ## Key parameters
@@ -299,21 +301,36 @@ selected by dRep.
 For standalone MetaBAT2 or SemiBin2, `<sample>_binning/unbinned/unbinned.fa`
 contains assembly contigs absent from the genome candidates, using all
 selected models for SemiBin2. These assignments are determined before
-dereplication. BUSCO receives all representative genomes. CheckM2 and
-GTDB-Tk receive MetaBAT2 and SemiBin2 representatives, including those
-from rebinning REMAG rejects. This selection uses the binner of origin
-encoded in the bin ID. If a sample has only direct REMAG representatives,
-the genome workbook keeps those rows with the CheckM2 and GTDB-Tk metrics
-unavailable. GVClass receives all representatives and also processes
-the pooled unbinned FASTA as one bin with
-the usual splitting rules, and includes its query rows in
-`<sample>_gvclass/gvclass_all_bins_summary.tsv`. The per-bin workbook
-continues to use representative genome IDs. SSU screening still uses the
-whole assembly.
+dereplication. CheckM2 and enabled GTDB-Tk receive all representative
+genomes, including direct REMAG bins. After a successful genome GTDB-Tk
+run, positively assigned bacterial genomes bypass BUSCO. Archaeal,
+unclassified and other representatives, including those without a row
+in a successful summary, remain eligible for BUSCO. When GTDB-Tk is
+disabled, the workflow warns and sends all representatives to both
+CheckM2 and BUSCO without classification filtering.
+
+Each nonempty pooled unbinned FASTA is submitted as one separate query
+to CheckM2, BUSCO and enabled GTDB-Tk. Publications use
+`<sample>_checkm2_unbinned/`, `<sample>_busco_unbinned/` and
+`<sample>_gtdbtk_unbinned/` respectively. The pooled classification has
+no effect on genome BUSCO selection. GVClass receives all representatives
+and processes the pool with the usual splitting rules. Its combined
+`<sample>_gvclass/gvclass_all_bins_summary.tsv` includes both genome and
+unbinned query rows. The workbook stays keyed to representative genome
+IDs. SSU screening continues to use the whole assembly.
+
+The genome GTDB-Tk summary is keyed by sample and its rows use stable bin
+IDs. Genome classification currently takes place after dRep. Moving it
+before dRep would expose the existing normalized genome candidate
+directory from `BINNING` to GTDB-Tk, then join candidate taxonomy to the
+surviving sample directories. The BUSCO selector already intersects
+classification rows with representative FASTAs by canonical bin ID.
+That join would need to allow a successful classification for a sample
+with zero dRep survivors.
 
 `<sample>_binning/binning_counts.tsv` records genome candidate and unbinned
-contig counts. A zero unbinned count produces an empty FASTA and no unbinned
-GVClass query. A zero candidate count skips genome analyses, while enabled
+contig counts. A zero unbinned count produces an empty FASTA and skips its
+pooled analyses. A zero candidate count skips genome analyses, while enabled
 contig analyses can still run. If dRep produces no representatives from
 nonempty candidate sets, `<sample>_drep/no_representatives.txt` records that
 outcome. Use a fresh output directory when comparing runs so each published
@@ -334,9 +351,8 @@ contigs are present in the given fasta.
 dRep processes direct REMAG bins and secondary-binner bins in separate
 invocations per sample when both groups produce bins. Samples with one
 nonempty group run dRep once. Representatives from each invocation are
-collected into one sample directory. CheckM2 and GTDB-Tk exclude direct
-REMAG representatives.
-In REMAG mode, the unbinned FASTA contains only records from the secondary
+collected into one sample directory. In REMAG mode, the unbinned FASTA
+contains only records from the secondary
 input that are absent from all secondary genome candidates.
 
 ```bash
@@ -439,7 +455,7 @@ to GVClass (rather than silently dropped), but flagged with a `[WARNING:
 The final step, `REPORT`, writes one row per representative genome in
 `<outdir>/<root>_bin_report.xlsx`, sorted by canonical bin ID. It joins:
 
-- **CheckM2's `quality_report.tsv`** — for MetaBAT2 and SemiBin2 representatives:
+- **CheckM2's `quality_report.tsv`** — for all representative genomes:
   `Completeness`, `Contamination`, `Coding_Density`, `Contig_N50`,
   `Average_Gene_Length`, `Genome_Size`, `GC_Content`,
   `Total_Coding_Sequences`, `Total_Contigs`, `Max_Contig_Length`
@@ -447,7 +463,10 @@ The final step, `REPORT`, writes one row per representative genome in
   plus `closest_genome_reference`/`_ani`/`_af` (GTDB-Tk's `fastani_*`
   columns, falling back to `closest_placement_*` when ANI-based
   classification wasn't available) and `red_value`
-- **GVClass's `gvclass_summary.tsv`** (if `run_gvclass`) —
+- **BUSCO's `batch_summary.txt`** — QC for representatives selected for
+  BUSCO. If none qualify, the workbook still contains all representative
+  rows with BUSCO results unavailable.
+- **GVClass's `gvclass_all_bins_summary.tsv`** (if `run_gvclass`) —
   `GVclass_classification`
 - **SSU screening's summary** (if `run_ssu_screen`) — `ssuextract_tax`
   and `SSU_seq`, attached to whichever bin actually contains the contig

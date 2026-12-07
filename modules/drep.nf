@@ -54,18 +54,13 @@ process COLLECT_DEREPLICATED_GENOMES {
 
     input:
     tuple val(root), path(groups, stageAs: 'representatives/*')
-    val run_gtdbtk
 
     output:
     tuple val(root), path("dereplicated_genomes"), emit: derep_dir, optional: true
-    tuple val(root), path("eligible_genomes"), emit: eligible_dir, optional: true
-    tuple val(root), path("checkm2_not_run.tsv"), emit: checkm2_not_run, optional: true
     tuple val(root), path("NO_FILE"), emit: report_placeholder, optional: true
-    tuple val(root), path("gtdbtk_not_run.tsv"), emit: gtdbtk_not_run, optional: true
     path "no_representatives.txt", optional: true
 
     script:
-    def stage_for_gtdbtk = run_gtdbtk ? 'true' : 'false'
     """
     set -euo pipefail
     shopt -s nullglob
@@ -83,34 +78,8 @@ process COLLECT_DEREPLICATED_GENOMES {
             exit 1
         fi
         cp -- "\$genome" dereplicated_genomes/
-
-        # Canonical IDs encode binner origin, independent of taxonomy.
-        case "\$name" in
-            remag__*) ;;
-            metabat__*|semibin_*__*|remag_reject_metabat__*|remag_reject_semibin_*__*)
-                mkdir -p eligible_genomes
-                ln -- "dereplicated_genomes/\$name" eligible_genomes/
-                ;;
-            *)
-                echo "Unrecognized binner origin for representative: \$name" >&2
-                exit 1
-                ;;
-        esac
     done
-
     : > NO_FILE
-    if [[ ! -d eligible_genomes ]]; then
-        # Header-only inputs keep the report joins intact for direct REMAG bins.
-        printf '%s\\t' Name Completeness Contamination Coding_Density Contig_N50 \\
-            Average_Gene_Length Genome_Size GC_Content Total_Coding_Sequences Total_Contigs \\
-            > checkm2_not_run.tsv
-        printf '%s\\n' Max_Contig_Length >> checkm2_not_run.tsv
-        if ${stage_for_gtdbtk}; then
-            printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \\
-                user_genome classification closest_genome_reference \\
-                closest_genome_ani closest_genome_af red_value > gtdbtk_not_run.tsv
-        fi
-    fi
     """
 }
 
@@ -118,7 +87,6 @@ workflow DEREPLICATION {
     take:
     all_bins                    // tuple(root, software, [canonical bin fasta paths])
     drep_ignore_genome_quality  // boolean
-    run_gtdbtk                  // boolean
 
     main:
     ch_checkm1_db = Channel.value([])
@@ -128,12 +96,9 @@ workflow DEREPLICATION {
 
     DREP(all_bins, ch_checkm1_db)
     ch_representatives = DREP.out.representatives.groupTuple(by: 0)
-    COLLECT_DEREPLICATED_GENOMES(ch_representatives, run_gtdbtk)
+    COLLECT_DEREPLICATED_GENOMES(ch_representatives)
 
     emit:
     derep_dir          = COLLECT_DEREPLICATED_GENOMES.out.derep_dir
-    eligible_dir       = COLLECT_DEREPLICATED_GENOMES.out.eligible_dir
-    checkm2_not_run    = COLLECT_DEREPLICATED_GENOMES.out.checkm2_not_run
-    gtdbtk_not_run     = COLLECT_DEREPLICATED_GENOMES.out.gtdbtk_not_run
     report_placeholder = COLLECT_DEREPLICATED_GENOMES.out.report_placeholder
 }
