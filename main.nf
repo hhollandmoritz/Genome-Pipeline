@@ -1,18 +1,18 @@
 #!/usr/bin/env nextflow
 /*
- *      DEFUALT STEPS:
+ * Default steps:
  *   1. MYLOASM            - long-read assembly
  *   2. MAPPING            - minimap2 + samtools sort/index
- *   3. BINNING            - metabat2 / semibin2 (configurable models) / remag ; DAS_Tool
- *   4. DEREPLICATION      - dRep (metabat + semibin only, NOT remag)
- *   5. CHECKM2_QC         - bacterial completeness/contamination (NOT remag)
- *   6. BUSCO_QC           - eukaryotic QC (ALL bin sets, including remag)
- *   7. GTDBTK_CLASSIFY    - bacterial taxonomy (NOT remag)
- *   8. GVCLASS_TAXONOMY   - eukaryotic taxonomy (ALL bin sets, including remag)
+ *   3. BINNING            - MetaBAT2, SemiBin2 (configurable models), or REMAG with reject rebinning
+ *   4. DEREPLICATION      - dRep on genome candidates, separately for direct REMAG and secondary bins
+ *   5. CHECKM2_QC         - bacterial completeness/contamination for MetaBAT2 and SemiBin2 representatives
+ *   6. BUSCO_QC           - eukaryotic QC for all representative bins
+ *   7. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for MetaBAT2 and SemiBin2 representatives
+ *   8. GVCLASS_TAXONOMY   - taxonomy for all representative bins and pooled unbinned contigs
  *
- *      Optional Changes to Steps:
- *   1. can toggle the semibin models, remag, and metabat2 binning
- *   2. can toggle gvclass and gtdbtk, option to replace with ssuExtract/cmsearch
+ * CheckM2 and GTDB-Tk exclude direct REMAG representatives and include
+ * eligible bins from rebinning REMAG rejects. GTDB-Tk, GVClass and whole-assembly SSU
+ * screening (SSUextract or cmsearch) have independent run toggles.
  */
 
 nextflow.enable.dsl = 2
@@ -203,26 +203,26 @@ workflow GENOME_PIPELINE {
     // ================= 3. BINNING (metabat2 / semibin2 / remag) =================
     BINNING(ch_assembly_bam, params.binner, params.remag_reject_binner)
 
-    // ================= 4. DEREPLICATION (metabat + semibin, remag) =================
-    DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality)
+    // ================= 4. DEREPLICATION (per sample and binner group) =================
+    DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality, run_gtdbtk)
 
-    // ================= 5. CHECKM2 (metabat + semibin, NOT remag) =================
-    CHECKM2_QC(DEREPLICATION.out.derep_dir)
+    // ================= 5. CHECKM2 (MetaBAT2 and SemiBin2 representatives) =================
+    CHECKM2_QC(DEREPLICATION.out.eligible_dir)
 
     // ================= 6. BUSCO (all bin sets, including remag) =================
     BUSCO_QC(DEREPLICATION.out.derep_dir)
 
-    // ================= 7. GTDB-TK (metabat + semibin, NOT remag) =================
+    // ================= 7. GTDB-TK (MetaBAT2 and SemiBin2 representatives) =================
     ch_gtdbtk_summary = Channel.empty()
     if (run_gtdbtk) {
-        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir)
+        GTDBTK_CLASSIFY(DEREPLICATION.out.eligible_dir)
         ch_gtdbtk_summary = GTDBTK_CLASSIFY.out.summary
     }
 
-    // ================= 8. GVCLASS (all bin sets, including remag) =================
+    // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
     ch_gvclass_summary = Channel.empty()
     if (run_gvclass) {
-        GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir)
+        GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir, BINNING.out.unbinned)
         ch_gvclass_summary = GVCLASS_TAXONOMY.out.summary
     }
 
@@ -240,21 +240,22 @@ workflow GENOME_PIPELINE {
 
     // ---- compiled QC + taxonomy spreadsheet ----
 
-    def no_file = file("NO_FILE")
+    ch_checkm2_for_report = CHECKM2_QC.out.quality_report.mix(DEREPLICATION.out.checkm2_not_run)
+    ch_report_placeholder = DEREPLICATION.out.report_placeholder
 
     ch_gtdbtk_for_report = run_gtdbtk
-        ? ch_gtdbtk_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        ? ch_gtdbtk_summary.mix(DEREPLICATION.out.gtdbtk_not_run)
+        : ch_report_placeholder
     
     ch_gvclass_for_report = run_gvclass
         ? ch_gvclass_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        : ch_report_placeholder
     
     ch_ssu_for_report = run_ssu_screen
         ? ch_ssu_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        : ch_report_placeholder
     
-    ch_report_in = CHECKM2_QC.out.quality_report
+    ch_report_in = ch_checkm2_for_report
         .join(DEREPLICATION.out.derep_dir)
         .join(BUSCO_QC.out.summary)
         .join(ch_gtdbtk_for_report)

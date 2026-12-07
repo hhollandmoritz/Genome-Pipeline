@@ -1,4 +1,4 @@
-// ---- gtdbtk classify_wf, run once per sample on dRep's combined output ----
+// ---- gtdbtk classify_wf, run on eligible MetaBAT2 and SemiBin2 representatives ----
 process GTDBTK {
     tag "$root"
     label 'taxonomy'
@@ -6,8 +6,7 @@ process GTDBTK {
     publishDir { "${params.outdir}/${root}_gtdbtk" }, mode: params.publish_mode
 
     input:
-    tuple val(root), path(derep_dir)
-    path db_dir
+    tuple val(root), path(derep_dir), path(db_dir)
 
     output:
     tuple val(root), path("gtdbtk"),               emit: classify_dir
@@ -45,11 +44,14 @@ process GTDBTK {
 
 workflow GTDBTK_CLASSIFY {
     take:
-    derep_dir   // tuple(root, dir)
+    eligible_dir   // tuple(root, dir)
 
     main:
-    ch_db = Channel.value(file("${params.db_dir}/gtdbtk_db/gtdbtk_data", checkIfExists: true))
-    GTDBTK(derep_dir, ch_db)
+    ch_gtdbtk_input = eligible_dir.map { root, genomes ->
+        def db = file("${params.db_dir}/gtdbtk_db/gtdbtk_data", checkIfExists: true)
+        tuple(root, genomes, db)
+    }
+    GTDBTK(ch_gtdbtk_input)
 
     emit:
     classify_dir = GTDBTK.out.classify_dir

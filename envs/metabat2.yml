@@ -1,4 +1,4 @@
-# DEPTH + METABAT2: jgi_summarize_bam_contig_depths ships with metabat2
+# CALCULATE_CONTIG_DEPTH + METABAT2: jgi_summarize_bam_contig_depths ships with metabat2
 name: gp_metabat2
 channels:
   - conda-forge

@@ -12,14 +12,13 @@ per-bin spreadsheet.
 2. MAPPING                      - minimap2 + samtools sort/index
 3. BINNING                      - exactly ONE binner runs: metabat2, semibin2, or remag
    (remag only)                  REMAG's rejected (bacterial-looking) contigs get
-                                  re-binned by a second, user-chosen binner; both
-                                  sets of bins are merged before dereplication
-4. DEREPLICATION                - dRep, on whatever BINNING produced
+                                  re-binned by a second, user-chosen binner
+4. DEREPLICATION                - dRep separately for each nonempty binner group
                                   [--drep_ignore_genome_quality skips CheckM entirely]
-5. CHECKM2_QC                   - completeness/contamination/assembly stats
+5. CHECKM2_QC                   - quality metrics for MetaBAT2/SemiBin2 representatives
 6. BUSCO_QC                     - eukaryotic completeness QC
-7. GTDBTK_CLASSIFY              - bacterial/archaeal taxonomy             [toggle]
-8. GVCLASS_TAXONOMY             - eukaryotic/viral taxonomy               [toggle]
+7. GTDBTK_CLASSIFY              - MetaBAT2/SemiBin2 representative taxonomy [toggle]
+8. GVCLASS_TAXONOMY             - representative bins and pooled unbinned contigs [toggle]
 9. SSU screening (SSU_EXTRACT_ALL or CMSEARCH_EUK) - 16S/18S rRNA, runs   [toggle]
    alongside 7 & 8 by default - see Fast mode below
 10. REPORT                     - compiles CheckM2 + GTDB-Tk + GVClass + SSU screening
@@ -27,8 +26,8 @@ per-bin spreadsheet.
 ```
 
 Steps 7, 8, and 9 are independently toggleable, and all three run by
-default. Only one binner runs per invocation — see
-[Binner selection](#binner-selection) below. The pipeline prints its
+default. Choose one primary binner per invocation. REMAG also uses a
+[secondary binner](#remag-reject-rebinning) on contigs it has rejected as non-eukaryotic. The pipeline prints its
 total run time when it finishes — see
 [Runtime announcement](#runtime-announcement) below.
 
@@ -203,16 +202,19 @@ nextflow.config             params, resource labels, conda settings
 modules/
   myloasm.nf                MYLOASM
   mapping.nf                MAPPING
-  binning.nf                DEPTH, METABAT2, SEMIBIN2, REMAG + BINNING subworkflow
-                             (single-binner selection + REMAG reject rebinning)
-  drep.nf                   CHECKM1_DB, DREP + DEREPLICATION subworkflow
-                             (ignoreGenomeQuality support, bin-format normalization)
+  binners.nf                CALCULATE_CONTIG_DEPTH, METABAT2, SEMIBIN2
+  binning.nf                REMAG, PREPARE_BINNING_OUTPUTS + BINNING subworkflow
+                             (binner routing, normalization and provenance)
+  drep.nf                   DREP, COLLECT_DEREPLICATED_GENOMES + DEREPLICATION subworkflow
+                             (per-binner dereplication and per-sample representative routing)
   checkm2.nf                CHECKM2_DB, CHECKM2 + CHECKM2_QC subworkflow
   busco.nf                  BUSCO + BUSCO_QC subworkflow
   gtdbtk.nf                 GTDBTK_DB, GTDBTK + GTDBTK_CLASSIFY subworkflow
   gvclass.nf                GVCLASS_SETUP, FNA_PREP, GVCLASS, COLLECT_SUBSAMPLE_REPORT + GVCLASS_TAXONOMY subworkflow
   cmsearch.nf                SSUextract (default) or legacy cmsearch, SSU screening alongside full taxonomy
   report.nf                  REPORT: compiles the final per-bin spreadsheet
+bin/
+  prepare_binning_outputs.py  normalizes genome FASTAs and retains unbinned contigs
 ```
 
 ## Key parameters
@@ -287,12 +289,35 @@ Only **one** binner runs per invocation, controlled by `--binner`:
 --binner remag --remag_reject_binner semibin
 ```
 
-This is a deliberate simplification from earlier versions of this
-pipeline, which ran all three binners in parallel and used DAS_Tool to
-pick a consensus set. With one binner chosen up front, every downstream
-step (`DEREPLICATION`, `CHECKM2_QC`, `BUSCO_QC`, `GTDBTK_CLASSIFY`,
-`GVCLASS_TAXONOMY`) runs exactly once per sample, on exactly one bin set
-— no more per-label branching.
+Genome candidates are published as plain FASTA files under
+`<sample>_binning/genome_bins/`. IDs include the source binner and any
+applicable model or reject-binner role. See
+`<sample>_binning/bin_manifest.tsv` for the original names. The same IDs
+appear under `<sample>_drep/dereplicated_genomes/` for representatives
+selected by dRep.
+
+For standalone MetaBAT2 or SemiBin2, `<sample>_binning/unbinned/unbinned.fa`
+contains assembly contigs absent from the genome candidates, using all
+selected models for SemiBin2. These assignments are determined before
+dereplication. BUSCO receives all representative genomes. CheckM2 and
+GTDB-Tk receive MetaBAT2 and SemiBin2 representatives, including those
+from rebinning REMAG rejects. This selection uses the binner of origin
+encoded in the bin ID. If a sample has only direct REMAG representatives,
+the genome workbook keeps those rows with the CheckM2 and GTDB-Tk metrics
+unavailable. GVClass receives all representatives and also processes
+the pooled unbinned FASTA as one bin with
+the usual splitting rules, and includes its query rows in
+`<sample>_gvclass/gvclass_all_bins_summary.tsv`. The per-bin workbook
+continues to use representative genome IDs. SSU screening still uses the
+whole assembly.
+
+`<sample>_binning/binning_counts.tsv` records genome candidate and unbinned
+contig counts. A zero unbinned count produces an empty FASTA and no unbinned
+GVClass query. A zero candidate count skips genome analyses, while enabled
+contig analyses can still run. If dRep produces no representatives from
+nonempty candidate sets, `<sample>_drep/no_representatives.txt` records that
+outcome. Use a fresh output directory when comparing runs so each published
+result can be attributed to one run.
 
 ## REMAG reject rebinning
 
@@ -306,11 +331,13 @@ BAM already computed for the sample — no re-alignment needed, since
 `jgi_summarize_bam_contig_depths` only reports depth for whichever
 contigs are present in the given fasta.
 
-Both sets of bins — REMAG's own eukaryotic bins, and the secondary
-binner's bacterial bins — are merged into one list before
-`DEREPLICATION`. Because they represent different organisms, they won't
-share meaningful ANI overlap, so dRep simply keeps both untouched rather
-than trying to dereplicate them against each other.
+dRep processes direct REMAG bins and secondary-binner bins in separate
+invocations per sample when both groups produce bins. Samples with one
+nonempty group run dRep once. Representatives from each invocation are
+collected into one sample directory. CheckM2 and GTDB-Tk exclude direct
+REMAG representatives.
+In REMAG mode, the unbinned FASTA contains only records from the secondary
+input that are absent from all secondary genome candidates.
 
 ```bash
 --binner remag --remag_reject_binner metabat
@@ -409,10 +436,10 @@ to GVClass (rather than silently dropped), but flagged with a `[WARNING:
 
 ## Output spreadsheet
 
-The final step, `REPORT`, compiles everything into one per-bin workbook:
-`<outdir>/<root>_bin_report.xlsx`. It joins:
+The final step, `REPORT`, writes one row per representative genome in
+`<outdir>/<root>_bin_report.xlsx`, sorted by canonical bin ID. It joins:
 
-- **CheckM2's `quality_report.tsv`** — the backbone of the report:
+- **CheckM2's `quality_report.tsv`** — for MetaBAT2 and SemiBin2 representatives:
   `Completeness`, `Contamination`, `Coding_Density`, `Contig_N50`,
   `Average_Gene_Length`, `Genome_Size`, `GC_Content`,
   `Total_Coding_Sequences`, `Total_Contigs`, `Max_Contig_Length`
