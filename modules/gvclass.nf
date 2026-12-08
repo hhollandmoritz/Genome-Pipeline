@@ -150,6 +150,21 @@ process FNA_PREP {
     echo "Output directories:"
     find fna_prepped -mindepth 1 -maxdepth 1 -type d | sort
     """
+
+    stub:
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    touch subsampled_bins.tsv
+    for genome in genome_query/*/*.fa; do
+        mkdir -p fna_prepped/group_001
+        touch "fna_prepped/group_001/\${genome##*/}"
+    done
+    for pooled in unbinned_query/*.fa; do
+        mkdir -p fna_prepped/unbinned
+        touch "fna_prepped/unbinned/\${pooled##*/}"
+    done
+    """
 }
 
 /*
@@ -189,6 +204,12 @@ process GVCLASS {
         -t ${task.cpus} \
         "\${task_dir}/${fna_dir}"
     """
+
+    stub:
+    """
+    mkdir -p "gvclass_${group}"
+    touch "gvclass_${group}/gvclass_summary.tsv"
+    """
 }
 
 process COLLECT_SUBSAMPLE_REPORT {
@@ -205,6 +226,11 @@ process COLLECT_SUBSAMPLE_REPORT {
     """
     echo -e "sample\\tbin\\toriginal_size\\tparts" > gvclass_subsampled_bins_summary.tsv
     cat ${reports.join(' ')} >> gvclass_subsampled_bins_summary.tsv 2>/dev/null || true
+    """
+
+    stub:
+    """
+    touch gvclass_subsampled_bins_summary.tsv
     """
 }
 
@@ -254,6 +280,11 @@ process MERGE_GVCLASS {
         echo "No GVClass summary provided a header." >&2
         exit 1
     fi
+    """
+
+    stub:
+    """
+    touch gvclass_all_bins_summary.tsv
     """
 }
 

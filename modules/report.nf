@@ -125,4 +125,9 @@ process REPORT {
     df.insert(0, "Sample", "${root}")
     df.to_excel("${root}_bin_report.xlsx", index=False)
     """
+
+    stub:
+    """
+    touch "${root}_bin_report.xlsx"
+    """
 }

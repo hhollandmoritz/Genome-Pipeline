@@ -302,6 +302,37 @@ workflow GENOME_PIPELINE {
 // it runs the genome pipeline defined above depending on
 // the config file and command line arguments.
 workflow {
+    def selected_profiles = (workflow.profile ?: '').split(',')*.trim()
+    def stub_profile = selected_profiles.contains('stub')
+    if (workflow.stubRun != stub_profile || (stub_profile && selected_profiles.size() != 1)) {
+        error('Run stub tests with both -profile stub and -stub-run, without additional profiles.')
+    }
+    if (stub_profile) {
+        if (params.install_all || params.install_software || params.install_databases) {
+            error('Installation options are unavailable in the stub profile.')
+        }
+        def test_dir = workflow.launchDir.toRealPath()
+        def test_marker = test_dir.resolve('.genome-pipeline-stub-fixture')
+        def output_dir = test_dir.resolve('results')
+        if (!java.nio.file.Files.isRegularFile(test_marker, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            !java.nio.file.Files.isDirectory(output_dir, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            file(params.outdir).toRealPath() != output_dir || params.publish_mode != 'copy') {
+            error('Launch stub tests from a prepared test directory and publish to its results directory in copy mode.')
+        }
+        def work_dir = workflow.workDir.toAbsolutePath().normalize()
+        if (work_dir.startsWith(output_dir) || work_dir.toRealPath().startsWith(output_dir)) {
+            error('The Nextflow work directory must be outside the stub test results directory.')
+        }
+        if (!workflow.preview) {
+            java.nio.file.Files.walk(output_dir).withCloseable { result_paths ->
+                result_paths.sorted(java.util.Comparator.reverseOrder()).forEach { result_path ->
+                    java.nio.file.Files.delete(result_path)
+                }
+            }
+            java.nio.file.Files.createDirectory(output_dir)
+        }
+    }
+
     // ================= INSTALLATION WORKFLOWS =================
     if (params.install_all) {
 

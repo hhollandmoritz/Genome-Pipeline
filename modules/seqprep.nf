@@ -17,6 +17,11 @@ process BAM_TO_FASTQ_BEDTOOLS {
 
     pigz -p ${task.cpus} "${root}.fastq"
     """
+
+    stub:
+    """
+    : > "${root}.fastq.gz"
+    """
 }
 
 process BAM_TO_FASTQ_SAMTOOLS {
@@ -38,5 +43,10 @@ process BAM_TO_FASTQ_SAMTOOLS {
         -n \
         -0 "${root}.fastq.gz" \
         "${input_bam}"
+    """
+
+    stub:
+    """
+    : > "${root}.fastq.gz"
     """
 }

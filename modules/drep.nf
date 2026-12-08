@@ -44,6 +44,14 @@ process DREP {
         cp -L -- "\$genome" "representatives_${software}/"
     done
     """
+
+    stub:
+    """
+    mkdir "representatives_${software}"
+    for genome in genome_bins/*.fa; do
+        : > "representatives_${software}/\${genome##*/}"
+    done
+    """
 }
 
 process COLLECT_DEREPLICATED_GENOMES {
@@ -80,6 +88,21 @@ process COLLECT_DEREPLICATED_GENOMES {
         cp -- "\$genome" dereplicated_genomes/
     done
     : > NO_FILE
+    """
+
+    stub:
+    """
+    shopt -s nullglob
+    genomes=( representatives/*/*.fa )
+    if (( \${#genomes[@]} == 0 )); then
+        : > no_representatives.txt
+    else
+        mkdir dereplicated_genomes
+        for genome in "\${genomes[@]}"; do
+            : > "dereplicated_genomes/\${genome##*/}"
+        done
+        : > NO_FILE
+    fi
     """
 }
 

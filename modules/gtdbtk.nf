@@ -101,6 +101,12 @@ process GTDBTK {
         }
     ' "\${summaries[@]}" > gtdbtk_summary.tsv
     """
+
+    stub:
+    """
+    mkdir -p gtdbtk
+    touch gtdbtk_summary.tsv
+    """
 }
 
 workflow GTDBTK_CLASSIFY {

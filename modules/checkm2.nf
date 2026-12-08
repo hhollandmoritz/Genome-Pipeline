@@ -19,6 +19,12 @@ process CHECKM2 {
         --output-directory checkm2_out
     cp checkm2_out/quality_report.tsv .
     """
+
+    stub:
+    """
+    mkdir -p checkm2_out
+    touch checkm2_out/quality_report.tsv quality_report.tsv
+    """
 }
 
 workflow CHECKM2_QC {

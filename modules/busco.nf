@@ -18,6 +18,12 @@ process BUSCO {
         --cpu ${task.cpus} --skip_bbtools \\
         --download_path "${params.db_dir}/busco_data/busco_datasets" --offline
     """
+
+    stub:
+    """
+    mkdir -p busco_out
+    touch busco_out/batch_summary.txt
+    """
 }
 
 workflow BUSCO_QC {

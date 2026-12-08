@@ -20,6 +20,11 @@ process CALCULATE_CONTIG_DEPTH {
     export OMP_NUM_THREADS=${task.cpus}
     jgi_summarize_bam_contig_depths --outputDepth "${root}_depth.txt" "${bam}"
     """
+
+    stub:
+    """
+    : > "${root}_depth.txt"
+    """
 }
 
 process METABAT2 {
@@ -40,6 +45,12 @@ process METABAT2 {
     mkdir -p candidate_bins
     find bins -maxdepth 1 -type f -name '*.fa' -exec ln -t candidate_bins -- {} +
     """
+
+    stub:
+    """
+    mkdir candidate_bins
+    : > candidate_bins/metabat.1.fa
+    """
 }
 
 process SEMIBIN2 {
@@ -58,5 +69,11 @@ process SEMIBIN2 {
     SemiBin2 single_easy_bin --sequencing-type long_read ${mode_flag} -i "${assembly}" -b "${bam}" -o . -t ${task.cpus}
     mkdir -p output_bins candidate_bins
     find output_bins -maxdepth 1 -type f -name '*.fa.gz' -exec ln -t candidate_bins -- {} +
+    """
+
+    stub:
+    """
+    mkdir candidate_bins
+    : > candidate_bins/SemiBin_1.fa.gz
     """
 }

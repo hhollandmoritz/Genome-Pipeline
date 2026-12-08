@@ -52,6 +52,15 @@ process REMAG {
         ln -- "\$reject" filter_rejects/
     done
     """
+
+    stub:
+    """
+    mkdir candidate_bins filter_rejects
+    : > candidate_bins/bin_1.fa
+    # A one-byte reject placeholder activates the secondary-binner branch.
+    printf '\\n' > stub_non_eukaryotic.fasta
+    ln -- stub_non_eukaryotic.fasta filter_rejects/
+    """
 }
 
 /*
@@ -94,6 +103,21 @@ process PREPARE_BINNING_OUTPUTS {
     }.join(' ')
     """
     python "${prepare_script}" --sample=${shellQuote.call(root)} --assembly ${shellQuote.call(assembly)} ${source_args}
+    """
+
+    stub:
+    """
+    mkdir genome_bins unbinned
+    # Empty FASTAs exercise staging. The count activates pooled analyses.
+    for origin in ${origins.join(' ')}; do
+        if [[ "\$origin" != reject_input ]]; then
+            : > "genome_bins/\${origin}-stub.fa"
+        fi
+    done
+    : > unbinned/unbinned.fa
+    : > bin_manifest.tsv
+    genomes=( genome_bins/*.fa )
+    printf 'genome_candidates\\tunbinned_contigs\\tgenome_route\\n%d\\t1\\teligible_for_drep\\n' "\${#genomes[@]}" > binning_counts.tsv
     """
 }
 

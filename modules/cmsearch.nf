@@ -74,6 +74,12 @@ process SSU_EXTRACT {
         --database_path "${params.db_dir}/ssuextract" \\
         --database_profile ${params.ssuextract_db_profile}
     """
+
+    stub:
+    """
+    mkdir -p results/extracted
+    touch results/cmsearch_summary.tsv results/extracted/stub.fna
+    """
 }
 
 workflow SSU_EXTRACT_ALL {
@@ -137,6 +143,11 @@ process CMSEARCH {
         seq_only=\$(echo "\$seq" | grep -v "^>" | tr -d '\\n')
         echo -e "\${tgt}\\tEukaryota (SSU rRNA, RF01960 - no further classification)\\t\${seq_only}" >> ${root}_cmsearch_summary.tsv
     done
+    """
+
+    stub:
+    """
+    touch "${root}_extracted_ssu.fa" "${root}_cmsearch_summary.tsv" "${root}_ssu_hits.tblout"
     """
 }
 
