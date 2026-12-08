@@ -53,7 +53,7 @@ def bin_id(origin, source):
     allowed = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
     escaped = "".join(chr(byte) if byte in allowed else f"_{byte:02X}"
                       for byte in stem.encode("utf-8"))
-    return f"{origin}__{escaped}"
+    return f"{origin}-{escaped}"
 
 
 def candidate_paths(origin, directory):

@@ -26,15 +26,12 @@ process METABAT2 {
     tag "$root"
     label 'binning'
     conda "${projectDir}/envs/metabat2.yml"
-    publishDir { "${params.outdir}/${root}_metabat" }, mode: params.publish_mode, overwrite: false,
-        saveAs: { name -> name == 'candidate_bins' ? null : name }
 
     input:
     tuple val(root), path(assembly), path(depth_path)
 
     output:
     tuple val(root), path("candidate_bins"), emit: bins
-    path("bins/*.fa"), emit: raw_bins, optional: true
 
     script:
     """
@@ -49,15 +46,12 @@ process SEMIBIN2 {
     tag "${root}:${model}"
     label 'binning'
     conda "${projectDir}/envs/semibin.yml"
-    publishDir { "${params.outdir}/${root}_semibin/${model}_model" }, mode: params.publish_mode, overwrite: false,
-        saveAs: { name -> name == 'candidate_bins' ? null : name }
 
     input:
     tuple val(root), path(assembly), path(bam), path(bai), val(model), val(mode_flag)
 
     output:
     tuple val(root), val(model), path("candidate_bins"), emit: bins
-    path("output_bins/*.fa.gz"), emit: raw_bins, optional: true
 
     script:
     """

@@ -106,7 +106,7 @@ process GTDBTK {
 workflow GTDBTK_CLASSIFY {
     take:
     eligible_dir       // tuple(root, dir)
-    publication_suffix // 'gtdbtk' for genome sets, 'gtdbtk_unbinned' for pooled contigs
+    publication_suffix // 'gtdbtk/binned' for genome sets, 'gtdbtk/unbinned' for pooled contigs
 
     main:
     ch_gtdbtk_input = eligible_dir.map { root, genomes ->

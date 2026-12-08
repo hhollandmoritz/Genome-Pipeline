@@ -210,16 +210,16 @@ workflow GENOME_PIPELINE {
     ch_pooled_dirs = BINNING.out.unbinned_dirs
 
     // ================= 5. CHECKM2 (all representatives and separate pooled input) =================
-    CHECKM2_QC(DEREPLICATION.out.derep_dir, 'checkm2')
-    CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2_unbinned')
+    CHECKM2_QC(DEREPLICATION.out.derep_dir, 'checkm2/binned')
+    CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2/unbinned')
 
     // ================= 6. GTDB-TK (genome classifications and separate pooled classifications) =================
     ch_gtdbtk_summary = Channel.empty()
     ch_busco_genomes = DEREPLICATION.out.derep_dir
     ch_busco_skipped = Channel.empty()
     if (run_gtdbtk) {
-        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir, 'gtdbtk')
-        GTDBTK_CLASSIFY_UNBINNED(ch_pooled_dirs, 'gtdbtk_unbinned')
+        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir, 'gtdbtk/binned')
+        GTDBTK_CLASSIFY_UNBINNED(ch_pooled_dirs, 'gtdbtk/unbinned')
         ch_gtdbtk_summary = GTDBTK_CLASSIFY.out.summary
 
         // Keep the genome classification join sample-keyed and independent of the pooled run.
@@ -233,8 +233,8 @@ workflow GENOME_PIPELINE {
     }
 
     // ================= 7. BUSCO (selected genomes and separate pooled input) =================
-    BUSCO_QC(ch_busco_genomes, 'busco')
-    BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco_unbinned')
+    BUSCO_QC(ch_busco_genomes, 'busco/binned')
+    BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco/unbinned')
 
     // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
     ch_gvclass_summary = Channel.empty()

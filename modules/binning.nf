@@ -28,14 +28,13 @@ process REMAG {
     label 'binning'
     conda "${projectDir}/envs/remag.yml"
     publishDir { "${params.outdir}/${root}_remag" }, mode: params.publish_mode, overwrite: false,
-        saveAs: { name -> name in ['candidate_bins', 'filter_rejects'] ? null : name }
+        pattern: '*_non_eukaryotic.fasta'
 
     input:
     tuple val(root), path(assembly), path(bam), path(bai)
 
     output:
     tuple val(root), path("candidate_bins"), path("filter_rejects"), emit: bins
-    path("bins/*.fa"), emit: raw_bins, optional: true
     tuple val(root), path("*_non_eukaryotic.fasta"), emit: raw_rejects, optional: true
 
     script:
@@ -76,11 +75,12 @@ process PREPARE_BINNING_OUTPUTS {
     tag "$root"
     label 'binning'
     conda "${projectDir}/envs/report.yml"
-    publishDir { "${params.outdir}/${root}_binning" }, mode: params.publish_mode, overwrite: false
+    publishDir { "${params.outdir}/${root}_${primary_binner}" }, mode: params.publish_mode, overwrite: false
 
     input:
     tuple val(root), path(assembly, stageAs: 'assembly/*'), val(origins), path(sources, stageAs: 'sources??/*', arity: '1..*')
     path prepare_script
+    val primary_binner
 
     output:
     tuple val(root), path("genome_bins"), path("unbinned"), path("binning_counts.tsv"), path("bin_manifest.tsv"), emit: outputs
@@ -181,14 +181,14 @@ workflow BINNING {
 
     ch_prepare = ch_assembly.join(ch_sources, failOnMismatch: true)
     ch_prepare_script = Channel.value(file("${projectDir}/bin/prepare_binning_outputs.py", checkIfExists: true))
-    PREPARE_BINNING_OUTPUTS(ch_prepare, ch_prepare_script)
+    PREPARE_BINNING_OUTPUTS(ch_prepare, ch_prepare_script, binner)
 
     ch_bins = PREPARE_BINNING_OUTPUTS.out.outputs.flatMap { root, genomes, unbinned, counts, manifest ->
         def by_software = genomes.listFiles()
             .findAll { it.name.endsWith('.fa') }
             .sort { it.name }
             .groupBy { genome ->
-                def origin = genome.name.split('__', 2)[0]
+                def origin = genome.name.split('-', 2)[0]
                 origin.replaceFirst(/^remag_reject_/, '').split('_', 2)[0]
             }
         if (by_software.isEmpty()) {

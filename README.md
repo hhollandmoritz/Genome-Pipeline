@@ -292,13 +292,15 @@ Only **one** binner runs per invocation, controlled by `--binner`:
 ```
 
 Genome candidates are published as plain FASTA files under
-`<sample>_binning/genome_bins/`. IDs include the source binner and any
-applicable model or reject-binner role. See
-`<sample>_binning/bin_manifest.tsv` for the original names. The same IDs
+`<sample>_<binner>/genome_bins/`, where `<binner>` is the primary binner
+(`metabat`, `semibin` or `remag`). A hyphen separates the origin
+(including any model or reject-binner role) from the source stem. See
+`<sample>_<binner>/bin_manifest.tsv` for the original names. The same IDs
 appear under `<sample>_drep/dereplicated_genomes/` for representatives
-selected by dRep.
+selected by dRep. Native genome FASTAs remain in the binner task's work
+directory. REMAG still publishes its filter-reject FASTA separately.
 
-For standalone MetaBAT2 or SemiBin2, `<sample>_binning/unbinned/unbinned.fa`
+For standalone MetaBAT2 or SemiBin2, `<sample>_<binner>/unbinned/unbinned.fa`
 contains assembly contigs absent from the genome candidates, using all
 selected models for SemiBin2. These assignments are determined before
 dereplication. CheckM2 and enabled GTDB-Tk receive all representative
@@ -310,11 +312,13 @@ disabled, the workflow warns and sends all representatives to both
 CheckM2 and BUSCO without classification filtering.
 
 Each nonempty pooled unbinned FASTA is submitted as one separate query
-to CheckM2, BUSCO and enabled GTDB-Tk. Publications use
-`<sample>_checkm2_unbinned/`, `<sample>_busco_unbinned/` and
-`<sample>_gtdbtk_unbinned/` respectively. The pooled classification has
-no effect on genome BUSCO selection. GVClass receives all representatives
-and processes the pool with the usual splitting rules. Its combined
+to CheckM2, BUSCO and enabled GTDB-Tk. Each tool publishes under
+`<sample>_checkm2/`, `<sample>_busco/` or `<sample>_gtdbtk/` with
+`binned/` for genome results and `unbinned/` for pooled results. The
+pooled classification has no effect on genome BUSCO selection. GVClass
+receives all representatives and processes the pool with the usual
+splitting rules. Its per-job results are split into `binned/` and
+`unbinned/` under `<sample>_gvclass/gvclass_out/`. Its combined
 `<sample>_gvclass/gvclass_all_bins_summary.tsv` includes both genome and
 unbinned query rows. The workbook stays keyed to representative genome
 IDs. SSU screening continues to use the whole assembly.
@@ -328,7 +332,7 @@ classification rows with representative FASTAs by canonical bin ID.
 That join would need to allow a successful classification for a sample
 with zero dRep survivors.
 
-`<sample>_binning/binning_counts.tsv` records genome candidate and unbinned
+`<sample>_<binner>/binning_counts.tsv` records genome candidate and unbinned
 contig counts. A zero unbinned count produces an empty FASTA and skips its
 pooled analyses. A zero candidate count skips genome analyses, while enabled
 contig analyses can still run. If dRep produces no representatives from

@@ -105,7 +105,7 @@ process FNA_PREP {
             part=0
             for fragment in "\${fragments[@]}"; do
                 part=\$((part + 1))
-                printf -v part_name 'split__%s_part_%03d.fa' "\$bin_stem" "\$part"
+                printf -v part_name 'split-%s_part_%03d.fa' "\$bin_stem" "\$part"
                 mv "\$fragment" "\$split_dir/\$part_name"
             done
 
@@ -165,7 +165,11 @@ process GVCLASS {
     publishDir {
         "${params.outdir}/${root}_gvclass/gvclass_out"
     }, mode: params.publish_mode, overwrite: false,
-       saveAs: { filename -> filename.replaceFirst(/^gvclass_/, '') }
+       saveAs: { filename ->
+           def group_name = filename.replaceFirst(/^gvclass_/, '')
+           def category = group_name in ['unbinned', 'split_unbinned'] ? 'unbinned' : 'binned'
+           "${category}/${group_name}"
+       }
 
     input:
     tuple val(root), val(group), path(fna_dir)
