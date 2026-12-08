@@ -264,15 +264,15 @@ workflow GVCLASS_TAXONOMY {
 
     main:
     ch_unbinned_queries = unbinned
-        .filter { root, fasta, count -> count > 0 }
-        .map { root, fasta, count -> tuple(root, fasta) }
+        .filter { _root, _fasta, count -> count > 0 }
+        .map { root, fasta, _count -> tuple(root, fasta) }
     ch_queries = derep_dir
         .join(ch_unbinned_queries, remainder: true)
         .map { root, genomes, pooled ->
             tuple(root, genomes == null ? [] : [genomes], pooled == null ? [] : [pooled])
         }
 
-    ch_install_dir = Channel.value(file("${params.software_dir}/gvclass", checkIfExists: true).toAbsolutePath().toString())
+    ch_install_dir = channel.value(file("${params.software_dir}/gvclass", checkIfExists: true).toAbsolutePath().toString())
     FNA_PREP(ch_queries)
     // Record the number of groups expected for each sample.
     ch_gvclass_counts = FNA_PREP.out.fna_dirs.map { root, dirs ->
@@ -308,5 +308,5 @@ workflow GVCLASS_TAXONOMY {
     COLLECT_SUBSAMPLE_REPORT(FNA_PREP.out.subsampled.collect())
 
     emit:
-    summary     = MERGE_GVCLASS.out.summary   // feeds REPORT directly
+    MERGE_GVCLASS.out.summary   // feeds REPORT directly
 }

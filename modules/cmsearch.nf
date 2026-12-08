@@ -81,7 +81,7 @@ workflow SSU_EXTRACT_ALL {
     assembly   // tuple(root, mylo_assembly)
 
     main:
-    ch_install_dir = Channel.value(file("${params.software_dir}/ssuextract", checkIfExists: true).toAbsolutePath().toString())
+    ch_install_dir = channel.value(file("${params.software_dir}/ssuextract", checkIfExists: true).toAbsolutePath().toString())
     SSU_EXTRACT(assembly, ch_install_dir)
 
     emit:
@@ -159,7 +159,7 @@ workflow CMSEARCH_EUK {
         """
     }
 
-    ch_model = Channel.value(
+    ch_model = channel.value(
         file(model_path, checkIfExists: true)
     )
     CMSEARCH(assembly, ch_model)

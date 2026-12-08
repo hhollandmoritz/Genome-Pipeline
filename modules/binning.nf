@@ -118,9 +118,9 @@ workflow BINNING {
     if (uses_semibin && selected_models.toSet().size() != selected_models.size()) {
         error("Duplicate model in semibin_models: ${params.semibin_models}")
     }
-    ch_model_list = Channel.fromList(selected_models.collect { m -> [m, all_models[m]] })
-    ch_assembly = ch_assembly_bam.map { root, assembly, bam, bai -> tuple(root, assembly) }
-    ch_bam = ch_assembly_bam.map { root, assembly, bam, bai -> tuple(root, bam, bai) }
+    ch_model_list = channel.fromList(selected_models.collect { m -> [m, all_models[m]] })
+    ch_assembly = ch_assembly_bam.map { root, assembly, _bam, _bai -> tuple(root, assembly) }
+    ch_bam = ch_assembly_bam.map { root, _assembly, bam, bai -> tuple(root, bam, bai) }
 
     if (binner == 'metabat') {
         CALCULATE_CONTIG_DEPTH(ch_bam)
@@ -141,19 +141,19 @@ workflow BINNING {
 
         ch_remag = REMAG.out.bins
             .map { root, bins, reject_dir ->
-                def rejects = reject_dir.listFiles().find { it.name.endsWith('_non_eukaryotic.fasta') && it.size() > 0 }
+                def rejects = reject_dir.listFiles().find { reject -> reject.name.endsWith('_non_eukaryotic.fasta') && reject.size() > 0 }
                 tuple(root, bins, reject_dir, rejects)
             }
-            .branch { root, bins, reject_dir, rejects ->
+            .branch { _root, _bins, _reject_dir, rejects ->
                 rebin: rejects != null
                 skip: true
             }
         ch_reject_assembly = ch_remag.rebin
-            .map { root, bins, reject_dir, rejects -> tuple(root, rejects) }
+            .map { root, _bins, _reject_dir, rejects -> tuple(root, rejects) }
         ch_reject_assembly_bam = ch_reject_assembly.join(ch_bam)
 
         if (remag_reject_binner == 'metabat') {
-            CALCULATE_CONTIG_DEPTH_REJECT(ch_reject_assembly_bam.map { root, rejects, bam, bai -> tuple(root, bam, bai) })
+            CALCULATE_CONTIG_DEPTH_REJECT(ch_reject_assembly_bam.map { root, _rejects, bam, bai -> tuple(root, bam, bai) })
             METABAT2_REJECT(ch_reject_assembly.join(CALCULATE_CONTIG_DEPTH_REJECT.out.depth))
             ch_secondary = METABAT2_REJECT.out.bins.map { root, bins ->
                 tuple(root, ['remag_reject_metabat'], [bins])
@@ -167,26 +167,26 @@ workflow BINNING {
         }
 
         ch_rebinned = ch_remag.rebin
-            .map { root, bins, reject_dir, rejects -> tuple(root, bins, reject_dir) }
+            .map { root, bins, reject_dir, _rejects -> tuple(root, bins, reject_dir) }
             .join(ch_secondary)
             .map { root, bins, reject_dir, origins, dirs ->
                 tuple(root, ['remag', 'reject_input'] + origins, [bins, reject_dir] + dirs)
             }
         ch_without_rejects = ch_remag.skip
-            .map { root, bins, reject_dir, rejects ->
+            .map { root, bins, reject_dir, _rejects ->
                 tuple(root, ['remag', 'reject_input'], [bins, reject_dir])
             }
         ch_sources = ch_rebinned.mix(ch_without_rejects)
     }
 
     ch_prepare = ch_assembly.join(ch_sources, failOnMismatch: true)
-    ch_prepare_script = Channel.value(file("${projectDir}/bin/prepare_binning_outputs.py", checkIfExists: true))
+    ch_prepare_script = channel.value(file("${projectDir}/bin/prepare_binning_outputs.py", checkIfExists: true))
     PREPARE_BINNING_OUTPUTS(ch_prepare, ch_prepare_script, binner)
 
-    ch_bins = PREPARE_BINNING_OUTPUTS.out.outputs.flatMap { root, genomes, unbinned, counts, manifest ->
+    ch_bins = PREPARE_BINNING_OUTPUTS.out.outputs.flatMap { root, genomes, _unbinned, _counts, _manifest ->
         def by_software = genomes.listFiles()
-            .findAll { it.name.endsWith('.fa') }
-            .sort { it.name }
+            .findAll { genome -> genome.name.endsWith('.fa') }
+            .sort { genome -> genome.name }
             .groupBy { genome ->
                 def origin = genome.name.split('-', 2)[0]
                 origin.replaceFirst(/^remag_reject_/, '').split('_', 2)[0]
@@ -196,7 +196,7 @@ workflow BINNING {
         }
         by_software.collect { software, bins -> tuple(root, software, bins) }
     }
-    ch_unbinned_outputs = PREPARE_BINNING_OUTPUTS.out.outputs.map { root, genomes, unbinned, counts, manifest ->
+    ch_unbinned_outputs = PREPARE_BINNING_OUTPUTS.out.outputs.map { root, _genomes, unbinned, counts, _manifest ->
         def unbinned_count = counts.text.readLines()[1].split('\t')[1].toInteger()
         if (unbinned_count == 0) {
             def remag_context = binner == 'remag'
@@ -210,8 +210,8 @@ workflow BINNING {
         tuple(root, directory.resolve('unbinned.fa'), count)
     }
     ch_unbinned_dirs = ch_unbinned_outputs
-        .filter { root, directory, count -> count > 0 }
-        .map { root, directory, count -> tuple(root, directory) }
+        .filter { _root, _directory, count -> count > 0 }
+        .map { root, directory, _count -> tuple(root, directory) }
 
     emit:
     all_bins      = ch_bins           // tuple(root, software, [genome FASTAs]), nonempty sets only

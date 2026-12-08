@@ -116,12 +116,12 @@ workflow GENOME_PIPELINE {
             [sample_name, reads_file, assembly_file]
         }
 
-        def dupes = parsed.collect { it[0] }.countBy { it }.findAll { k, v -> v > 1 }.keySet()
+        def dupes = parsed.collect { sample -> sample[0] }.countBy { name -> name }.findAll { _name, count -> count > 1 }.keySet()
         if (dupes) {
             error("Duplicate sample name(s) derived from reads filename: ${dupes.join(', ')}. Rename the input files to disambiguate.")
         }
 
-        ch_samples = Channel.fromList(parsed)
+        ch_samples = channel.fromList(parsed)
 
     } else {
         // ---- single-sample mode ----
@@ -134,7 +134,7 @@ workflow GENOME_PIPELINE {
             error("params.assembly was set but file not found: ${params.assembly}")
         }
 
-        ch_samples = Channel.of(
+        ch_samples = channel.of(
             tuple(root_name, input_file, assembly_file)
         )
     }
@@ -142,13 +142,13 @@ workflow GENOME_PIPELINE {
 
     // Extract sequencing reads from the sample tuples
     ch_raw_input = ch_samples.map {
-        sample, reads, assembly -> tuple(sample, reads)
+        sample, reads, _assembly -> tuple(sample, reads)
     }
 
     // Separate BAM and FASTQ inputs 
     // separation uses file extension (it's not very sophistocated)
     ch_read_types = ch_raw_input.branch {
-        sample, reads ->
+        _sample, reads ->
 
         bam: reads.name.toLowerCase().endsWith('.bam')
         fastq: reads.name.toLowerCase() ==~ /.*\.(fastq|fq)(\.gz)?$/
@@ -157,7 +157,7 @@ workflow GENOME_PIPELINE {
     }
 
     // Reject unsupported input formats
-    ch_read_types.invalid.subscribe { sample, reads ->
+    ch_read_types.invalid.subscribe { _sample, reads ->
         error("Unsupported input format: ${reads}. Supply BAM or FASTQ.")
     }
     
@@ -183,14 +183,14 @@ workflow GENOME_PIPELINE {
 
     // Identify samples that require assembly
     ch_needs_assembly = ch_samples
-        .filter { sample, reads, assembly -> assembly == null }
-        .map    { sample, reads, assembly -> tuple(sample) }
+        .filter { _sample, _reads, assembly -> assembly == null }
+        .map    { sample, _reads, _assembly -> tuple(sample) }
         .join(ch_input)
 
     // Identify samples with an existing assembly
     ch_has_assembly = ch_samples
-        .filter { sample, reads, assembly -> assembly != null }
-        .map    { sample, reads, assembly -> tuple(sample, assembly) }
+        .filter { _sample, _reads, assembly -> assembly != null }
+        .map    { sample, _reads, assembly -> tuple(sample, assembly) }
 
     // ================= 1. ASSEMBLY (only for samples that need it) =================
     MYLOASM(ch_needs_assembly)
@@ -214,9 +214,9 @@ workflow GENOME_PIPELINE {
     CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2/unbinned')
 
     // ================= 6. GTDB-TK (genome classifications and separate pooled classifications) =================
-    ch_gtdbtk_summary = Channel.empty()
+    ch_gtdbtk_summary = channel.empty()
     ch_busco_genomes = DEREPLICATION.out.derep_dir
-    ch_busco_skipped = Channel.empty()
+    ch_busco_skipped = channel.empty()
     if (run_gtdbtk) {
         GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir, 'gtdbtk/binned')
         GTDBTK_CLASSIFY_UNBINNED(ch_pooled_dirs, 'gtdbtk/unbinned')
@@ -224,7 +224,7 @@ workflow GENOME_PIPELINE {
 
         // Keep the genome classification join sample-keyed and independent of the pooled run.
         ch_busco_routing = DEREPLICATION.out.derep_dir.join(ch_gtdbtk_summary, failOnDuplicate: true, failOnMismatch: true)
-        ch_busco_selector = Channel.value(file("${projectDir}/bin/select_busco_genomes.py", checkIfExists: true))
+        ch_busco_selector = channel.value(file("${projectDir}/bin/select_busco_genomes.py", checkIfExists: true))
         SELECT_BUSCO_GENOMES(ch_busco_routing, ch_busco_selector)
         ch_busco_genomes = SELECT_BUSCO_GENOMES.out.genomes
         ch_busco_skipped = SELECT_BUSCO_GENOMES.out.skipped
@@ -237,14 +237,13 @@ workflow GENOME_PIPELINE {
     BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco/unbinned')
 
     // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
-    ch_gvclass_summary = Channel.empty()
+    ch_gvclass_summary = channel.empty()
     if (run_gvclass) {
-        GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir, BINNING.out.unbinned)
-        ch_gvclass_summary = GVCLASS_TAXONOMY.out.summary
+        ch_gvclass_summary = GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir, BINNING.out.unbinned)
     }
 
     // ================= fast mode: cmsearch instead of full taxonomy =================
-    ch_ssu_summary = Channel.empty()
+    ch_ssu_summary = channel.empty()
     if (run_ssu_screen) {
         if (params.fast_mode_tool == 'ssu_extract') {
             SSU_EXTRACT_ALL(ch_assembly)
@@ -314,7 +313,7 @@ workflow {
 
     } else if (params.install_databases) {
 
-         ch_ready = Channel.fromList([
+         ch_ready = channel.fromList([
             'drep',
             'checkm2',
             'gtdbtk',

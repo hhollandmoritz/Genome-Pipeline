@@ -402,7 +402,7 @@ workflow INSTALL_ENVS {
     }
 
     // Supply absolute recipe paths to Nextflow.
-    ch_envs = Channel.fromList(
+    ch_envs = channel.fromList(
         environmentNames.collect { name ->
             tuple(
                 name,
@@ -418,7 +418,7 @@ workflow INSTALL_ENVS {
     // install software pixi environments for gvclass and ssuextract
     // depends on pixi environment being installed
     ch_pixi_ready = INSTALL_ENV.out.ready
-        .filter { it == 'pixi_tools' }
+        .filter { ready -> ready == 'pixi_tools' }
         .first()
 
     INSTALL_GVCLASS_SOFTWARE(ch_pixi_ready)
@@ -450,35 +450,31 @@ workflow INSTALL_DATABASES {
     // Databases are installed when ch_ready is available.
 
     ch_drep = ch_ready
-        .filter { it == 'drep' }
+        .filter { ready -> ready == 'drep' }
         .first()
 
     ch_checkm2 = ch_ready
-        .filter { it == 'checkm2' }
+        .filter { ready -> ready == 'checkm2' }
         .first()
 
     ch_gtdbtk = ch_ready
-        .filter { it == 'gtdbtk' }
+        .filter { ready -> ready == 'gtdbtk' }
         .first()
 
     ch_busco = ch_ready
-        .filter { it == 'busco' }
-        .first()
-
-    ch_pixi = ch_ready
-        .filter { it == 'pixi_tools' }
+        .filter { ready -> ready == 'busco' }
         .first()
 
     ch_gvclass = ch_ready
-        .filter { it == 'gvclass' }
+        .filter { ready -> ready == 'gvclass' }
         .first()
 
     ch_ssuextract = ch_ready
-        .filter { it == 'ssuextract' }
+        .filter { ready -> ready == 'ssuextract' }
         .first()
     
     ch_infernal = ch_ready
-        .filter { it == 'infernal' }
+        .filter { ready -> ready == 'infernal' }
         .first()
 
     // Each database process starts independently as soon as

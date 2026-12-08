@@ -89,9 +89,9 @@ workflow DEREPLICATION {
     drep_ignore_genome_quality  // boolean
 
     main:
-    ch_checkm1_db = Channel.value([])
+    ch_checkm1_db = channel.value([])
     if (!drep_ignore_genome_quality) {
-        ch_checkm1_db = Channel.value(file("${params.db_dir}/checkm1_db/checkm_data", checkIfExists: true))
+        ch_checkm1_db = channel.value(file("${params.db_dir}/checkm1_db/checkm_data", checkIfExists: true))
     }
 
     DREP(all_bins, ch_checkm1_db)
