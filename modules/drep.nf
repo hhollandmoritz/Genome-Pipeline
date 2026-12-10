@@ -1,68 +1,127 @@
 /*
- * NOTE: dRep is never run on REMAG bins specifically as their own category
- * anymore - with the single-binner architecture, BINNING.out.all_bins
- * already contains whichever bins actually resulted (one binner's output,
- * or REMAG's euk bins + the secondary binner's bacterial bins merged).
- * DREP runs once per sample on that combined set.
+ * dRep runs once per sample and nonempty binner group. Direct REMAG
+ * bins and secondary MetaBAT2 or SemiBin2 bins are processed separately.
+ * The collector recombines their representatives for downstream analyses.
  *
- * IMPORTANT: dRep's default filtering step internally shells out to
- * checkM v1 (a separate, older tool from CheckM2, despite the similar
- * name) to score completeness/contamination before clustering. checkM1
- * needs its own reference database registered via `checkm data setRoot`
- * before it will run at all - without it, dRep fails at Step 1 with
- * "!!! checkM failed !!!" and silently produces zero dereplicated
- * genomes, even though dRep itself exits with status 0. This is skipped
- * entirely when drep_ignore_genome_quality is true.
+ * dRep's default quality filtering invokes CheckM v1 (separate from
+ * CheckM2) to score genome completeness and contamination before
+ * clustering. CheckM v1 requires its own database to be registered
+ * with checkm data setRoot. If that step fails, dRep can exit zero
+ * without producing a representative directory. The ignore-quality
+ * option skips CheckM v1 and its database setup entirely.
  */
 
 process DREP {
-    tag "$root"
+    tag "${root}:${software}"
     label 'binning'
     conda "${projectDir}/envs/drep.yml"
-    publishDir { "${params.outdir}/${root}_drep" }, mode: params.publish_mode
 
     input:
-    tuple val(root), path(bins, stageAs: 'bin_??.fa')
+    tuple val(root), val(software), path(bins, stageAs: 'genome_bins/*')
     path checkm1_db
 
     output:
-    tuple val(root), path("dereplicated_genomes"), emit: derep_dir
+    tuple val(root), path("representatives_${software}"), emit: representatives
 
     script:
     def quality_flag = params.drep_ignore_genome_quality ? '--ignoreGenomeQuality' : ''
     def checkm_setup = params.drep_ignore_genome_quality ? '' : "checkm data setRoot \"\$(pwd)/${checkm1_db}\""
     """
+    set -euo pipefail
+    shopt -s nullglob
     ${checkm_setup}
-    # bins may arrive gzipped (SemiBin2) or plain (metabat2/REMAG) - normalize
-    # to plain fasta before dRep ever sees them, so every downstream consumer
-    # (BUSCO, CheckM2, GTDB-Tk, GVClass) can assume uniform, uncompressed input
-    mkdir -p plain_bins
-    for f in bin_*.fa; do
-        if file "\$f" | grep -q gzip; then
-            gunzip -c "\$f" > "plain_bins/\$(basename "\$f")"
-        else
-            cp "\$f" "plain_bins/"
-        fi
-    done
+    dRep dereplicate drep_out -g genome_bins/*.fa --S_algorithm ANImf ${quality_flag}
 
-    dRep dereplicate drep_out -g plain_bins/*.fa --S_algorithm ANImf ${quality_flag}
-    cp -r drep_out/dereplicated_genomes .
+    # Missing output directories indicate a failed run even if dRep exited zero.
+    test -d drep_out/dereplicated_genomes
+    mkdir "representatives_${software}"
+    for genome in drep_out/dereplicated_genomes/*.fa; do
+        name=\$(basename "\$genome")
+        if [[ ! -f "genome_bins/\$name" ]]; then
+            echo "dRep returned an unexpected representative name: \$name" >&2
+            exit 1
+        fi
+        cp -L -- "\$genome" "representatives_${software}/"
+    done
+    """
+
+    stub:
+    """
+    mkdir "representatives_${software}"
+    for genome in genome_bins/*.fa; do
+        : > "representatives_${software}/\${genome##*/}"
+    done
+    """
+}
+
+process COLLECT_DEREPLICATED_GENOMES {
+    tag "$root"
+    label 'small'
+    publishDir { "${params.outdir}/${root}_drep" }, mode: params.publish_mode, overwrite: false,
+        saveAs: { name -> name in ['dereplicated_genomes', 'no_representatives.txt'] ? name : null }
+
+    input:
+    tuple val(root), path(groups, stageAs: 'representatives/*')
+
+    output:
+    tuple val(root), path("dereplicated_genomes"), emit: derep_dir, optional: true
+    tuple val(root), path("NO_FILE"), emit: report_placeholder, optional: true
+    path "no_representatives.txt", optional: true
+
+    script:
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    genomes=( representatives/*/*.fa )
+    if (( \${#genomes[@]} == 0 )); then
+        echo "dRep produced zero representative genomes; skipping genome analyses." | tee no_representatives.txt
+        exit 0
+    fi
+
+    mkdir dereplicated_genomes
+    for genome in "\${genomes[@]}"; do
+        name=\$(basename "\$genome")
+        if [[ -e "dereplicated_genomes/\$name" ]]; then
+            echo "Duplicate representative bin identifier: \$name" >&2
+            exit 1
+        fi
+        cp -- "\$genome" dereplicated_genomes/
+    done
+    : > NO_FILE
+    """
+
+    stub:
+    """
+    shopt -s nullglob
+    genomes=( representatives/*/*.fa )
+    if (( \${#genomes[@]} == 0 )); then
+        : > no_representatives.txt
+    else
+        mkdir dereplicated_genomes
+        for genome in "\${genomes[@]}"; do
+            : > "dereplicated_genomes/\${genome##*/}"
+        done
+        : > NO_FILE
+    fi
     """
 }
 
 workflow DEREPLICATION {
     take:
-    all_bins                    // tuple(root, [bin fasta paths]) - from BINNING.out.all_bins
+    all_bins                    // tuple(root, software, [canonical bin fasta paths])
     drep_ignore_genome_quality  // boolean
 
     main:
-    ch_checkm1_db = Channel.value(file("NO_FILE"))
+    ch_checkm1_db = channel.value([])
     if (!drep_ignore_genome_quality) {
-        ch_checkm1_db = Channel.value(file("${params.db_dir}/checkm1_db/checkm_data", checkIfExists: true))
+        ch_checkm1_db = channel.value(file("${params.db_dir}/checkm1_db/checkm_data", checkIfExists: true))
     }
 
     DREP(all_bins, ch_checkm1_db)
+    ch_representatives = DREP.out.representatives.groupTuple(by: 0)
+    COLLECT_DEREPLICATED_GENOMES(ch_representatives)
 
     emit:
-    derep_dir = DREP.out.derep_dir
+    derep_dir          = COLLECT_DEREPLICATED_GENOMES.out.derep_dir
+    report_placeholder = COLLECT_DEREPLICATED_GENOMES.out.report_placeholder
 }

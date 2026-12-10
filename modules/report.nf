@@ -2,10 +2,14 @@ process REPORT {
     tag "$root"
     label 'small'
     conda "${projectDir}/envs/report.yml"
-    publishDir "${params.outdir}", mode: params.publish_mode
+    publishDir "${params.outdir}", mode: params.publish_mode, overwrite: false
 
     input:
-    tuple val(root), path(checkm2_report), path(derep_dir), path(busco_summary), path(gtdbtk_summary), path(gvclass_summary), path(ssu_summary)
+    tuple val(root), path(checkm2_report), path(derep_dir),
+        path(busco_summary, stageAs: 'busco_summary/*'),
+        path(gtdbtk_summary, stageAs: 'gtdbtk_summary/*'),
+        path(gvclass_summary, stageAs: 'gvclass_summary/*'),
+        path(ssu_summary, stageAs: 'ssu_summary/*')
 
     output:
     path "${root}_bin_report.xlsx", emit: report
@@ -19,8 +23,13 @@ process REPORT {
     def is_placeholder(p):
         return os.path.basename(str(p)) == "NO_FILE"
 
-    df = pd.read_csv("${checkm2_report}", sep="\\t")
-    df = df.rename(columns={"Name": "Bin"})
+    bin_fastas = sorted(
+        glob.glob(os.path.join("${derep_dir}", "*.fa")) +
+        glob.glob(os.path.join("${derep_dir}", "*.fasta"))
+    )
+    df = pd.DataFrame({"Bin": [os.path.splitext(os.path.basename(fasta))[0] for fasta in bin_fastas]})
+    quality = pd.read_csv("${checkm2_report}", sep="\\t").rename(columns={"Name": "Bin"})
+    df = df.merge(quality, on="Bin", how="left", validate="one_to_one")
 
     def safe_read(path, label):
         if is_placeholder(path):
@@ -101,7 +110,6 @@ process REPORT {
     df["SSU_seq"] = "N/A"
     ssu = safe_read("${ssu_summary}", "SSU screening summary")
     if ssu is not None and len(ssu) > 0:
-        bin_fastas = glob.glob(os.path.join("${derep_dir}", "*.fa")) + glob.glob(os.path.join("${derep_dir}", "*.fasta"))
         for _, row in ssu.iterrows():
             contig_id = str(row.get("contig_name", row.iloc[0]))
             for bf in bin_fastas:
@@ -116,5 +124,10 @@ process REPORT {
 
     df.insert(0, "Sample", "${root}")
     df.to_excel("${root}_bin_report.xlsx", index=False)
+    """
+
+    stub:
+    """
+    touch "${root}_bin_report.xlsx"
     """
 }

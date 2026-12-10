@@ -18,4 +18,9 @@ process MYLOASM {
 
     echo "Myloasm assembly done (${params.read_type})."
     """
+
+    stub:
+    """
+    : > assembly_primary.fa
+    """
 }

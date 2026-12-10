@@ -74,6 +74,12 @@ process SSU_EXTRACT {
         --database_path "${params.db_dir}/ssuextract" \\
         --database_profile ${params.ssuextract_db_profile}
     """
+
+    stub:
+    """
+    mkdir -p results/extracted
+    touch results/cmsearch_summary.tsv results/extracted/stub.fna
+    """
 }
 
 workflow SSU_EXTRACT_ALL {
@@ -81,7 +87,7 @@ workflow SSU_EXTRACT_ALL {
     assembly   // tuple(root, mylo_assembly)
 
     main:
-    ch_install_dir = Channel.value(file("${params.software_dir}/ssuextract", checkIfExists: true).toAbsolutePath().toString())
+    ch_install_dir = channel.value(file("${params.software_dir}/ssuextract", checkIfExists: true).toAbsolutePath().toString())
     SSU_EXTRACT(assembly, ch_install_dir)
 
     emit:
@@ -138,6 +144,11 @@ process CMSEARCH {
         echo -e "\${tgt}\\tEukaryota (SSU rRNA, RF01960 - no further classification)\\t\${seq_only}" >> ${root}_cmsearch_summary.tsv
     done
     """
+
+    stub:
+    """
+    touch "${root}_extracted_ssu.fa" "${root}_cmsearch_summary.tsv" "${root}_ssu_hits.tblout"
+    """
 }
 
 workflow CMSEARCH_EUK {
@@ -159,7 +170,7 @@ workflow CMSEARCH_EUK {
         """
     }
 
-    ch_model = Channel.value(
+    ch_model = channel.value(
         file(model_path, checkIfExists: true)
     )
     CMSEARCH(assembly, ch_model)

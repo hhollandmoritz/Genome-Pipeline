@@ -18,4 +18,9 @@ process MAPPING {
     samtools sort -@${params.threads_map} -o "${root}_sorted.bam" "${root}_.sam"
     samtools index "${root}_sorted.bam"
     """
+
+    stub:
+    """
+    touch "${root}_sorted.bam" "${root}_sorted.bam.bai" "${root}_.sam"
+    """
 }

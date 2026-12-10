@@ -1,18 +1,18 @@
 #!/usr/bin/env nextflow
 /*
- *      DEFUALT STEPS:
+ * Default steps:
  *   1. MYLOASM            - long-read assembly
  *   2. MAPPING            - minimap2 + samtools sort/index
- *   3. BINNING            - metabat2 / semibin2 (configurable models) / remag ; DAS_Tool
- *   4. DEREPLICATION      - dRep (metabat + semibin only, NOT remag)
- *   5. CHECKM2_QC         - bacterial completeness/contamination (NOT remag)
- *   6. BUSCO_QC           - eukaryotic QC (ALL bin sets, including remag)
- *   7. GTDBTK_CLASSIFY    - bacterial taxonomy (NOT remag)
- *   8. GVCLASS_TAXONOMY   - eukaryotic taxonomy (ALL bin sets, including remag)
+ *   3. BINNING            - MetaBAT2 (default), SemiBin2, or REMAG with reject rebinning
+ *   4. DEREPLICATION      - dRep on genome candidates, separately for direct REMAG and secondary bins
+ *   5. CHECKM2_QC         - quality metrics for all representatives and the pooled unbinned input
+ *   6. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for all representatives and the unbinned input
+ *   7. BUSCO_QC           - eukaryotic QC for representatives without bacterial assignment (assignment done with gtdb-Tk)
+ *   8. GVCLASS_TAXONOMY   - taxonomy for all representatives and the pool
  *
- *      Optional Changes to Steps:
- *   1. can toggle the semibin models, remag, and metabat2 binning
- *   2. can toggle gvclass and gtdbtk, option to replace with ssuExtract/cmsearch
+ * Unbinned contigs have separate tool outputs and bypass the genome BUSCO
+ * filter. When GTDB-Tk is disabled, BUSCO is run on all genomes.
+ * GTDB-Tk, GVClass and whole-assembly SSU screening have independent toggles.
  */
 
 nextflow.enable.dsl = 2
@@ -36,9 +36,10 @@ include { MYLOASM }          from './modules/myloasm.nf'
 include { MAPPING }          from './modules/mapping.nf'
 include { BINNING }          from './modules/binning.nf'
 include { DEREPLICATION }    from './modules/drep.nf'
-include { CHECKM2_QC }       from './modules/checkm2.nf'
-include { BUSCO_QC }         from './modules/busco.nf'
-include { GTDBTK_CLASSIFY }  from './modules/gtdbtk.nf'
+include { CHECKM2_QC; CHECKM2_QC as CHECKM2_QC_UNBINNED } from './modules/checkm2.nf'
+include { BUSCO_QC; BUSCO_QC as BUSCO_QC_UNBINNED } from './modules/busco.nf'
+include { GTDBTK_CLASSIFY; GTDBTK_CLASSIFY as GTDBTK_CLASSIFY_UNBINNED } from './modules/gtdbtk.nf'
+include { SELECT_BUSCO_GENOMES } from './modules/genome_routing.nf'
 include { GVCLASS_TAXONOMY } from './modules/gvclass.nf'
 include { CMSEARCH_EUK }     from './modules/cmsearch.nf'
 include { SSU_EXTRACT_ALL }  from './modules/cmsearch.nf'
@@ -115,12 +116,12 @@ workflow GENOME_PIPELINE {
             [sample_name, reads_file, assembly_file]
         }
 
-        def dupes = parsed.collect { it[0] }.countBy { it }.findAll { k, v -> v > 1 }.keySet()
+        def dupes = parsed.collect { sample -> sample[0] }.countBy { name -> name }.findAll { _name, count -> count > 1 }.keySet()
         if (dupes) {
             error("Duplicate sample name(s) derived from reads filename: ${dupes.join(', ')}. Rename the input files to disambiguate.")
         }
 
-        ch_samples = Channel.fromList(parsed)
+        ch_samples = channel.fromList(parsed)
 
     } else {
         // ---- single-sample mode ----
@@ -133,7 +134,7 @@ workflow GENOME_PIPELINE {
             error("params.assembly was set but file not found: ${params.assembly}")
         }
 
-        ch_samples = Channel.of(
+        ch_samples = channel.of(
             tuple(root_name, input_file, assembly_file)
         )
     }
@@ -141,13 +142,13 @@ workflow GENOME_PIPELINE {
 
     // Extract sequencing reads from the sample tuples
     ch_raw_input = ch_samples.map {
-        sample, reads, assembly -> tuple(sample, reads)
+        sample, reads, _assembly -> tuple(sample, reads)
     }
 
     // Separate BAM and FASTQ inputs 
     // separation uses file extension (it's not very sophistocated)
     ch_read_types = ch_raw_input.branch {
-        sample, reads ->
+        _sample, reads ->
 
         bam: reads.name.toLowerCase().endsWith('.bam')
         fastq: reads.name.toLowerCase() ==~ /.*\.(fastq|fq)(\.gz)?$/
@@ -156,7 +157,7 @@ workflow GENOME_PIPELINE {
     }
 
     // Reject unsupported input formats
-    ch_read_types.invalid.subscribe { sample, reads ->
+    ch_read_types.invalid.subscribe { _sample, reads ->
         error("Unsupported input format: ${reads}. Supply BAM or FASTQ.")
     }
     
@@ -182,14 +183,14 @@ workflow GENOME_PIPELINE {
 
     // Identify samples that require assembly
     ch_needs_assembly = ch_samples
-        .filter { sample, reads, assembly -> assembly == null }
-        .map    { sample, reads, assembly -> tuple(sample) }
+        .filter { _sample, _reads, assembly -> assembly == null }
+        .map    { sample, _reads, _assembly -> tuple(sample) }
         .join(ch_input)
 
     // Identify samples with an existing assembly
     ch_has_assembly = ch_samples
-        .filter { sample, reads, assembly -> assembly != null }
-        .map    { sample, reads, assembly -> tuple(sample, assembly) }
+        .filter { _sample, _reads, assembly -> assembly != null }
+        .map    { sample, _reads, assembly -> tuple(sample, assembly) }
 
     // ================= 1. ASSEMBLY (only for samples that need it) =================
     MYLOASM(ch_needs_assembly)
@@ -203,31 +204,46 @@ workflow GENOME_PIPELINE {
     // ================= 3. BINNING (metabat2 / semibin2 / remag) =================
     BINNING(ch_assembly_bam, params.binner, params.remag_reject_binner)
 
-    // ================= 4. DEREPLICATION (metabat + semibin, remag) =================
+    // ================= 4. DEREPLICATION (per sample and binner group) =================
     DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality)
 
-    // ================= 5. CHECKM2 (metabat + semibin, NOT remag) =================
-    CHECKM2_QC(DEREPLICATION.out.derep_dir)
+    ch_pooled_dirs = BINNING.out.unbinned_dirs
 
-    // ================= 6. BUSCO (all bin sets, including remag) =================
-    BUSCO_QC(DEREPLICATION.out.derep_dir)
+    // ================= 5. CHECKM2 (all representatives and separate pooled input) =================
+    CHECKM2_QC(DEREPLICATION.out.derep_dir, 'checkm2/binned')
+    CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2/unbinned')
 
-    // ================= 7. GTDB-TK (metabat + semibin, NOT remag) =================
-    ch_gtdbtk_summary = Channel.empty()
+    // ================= 6. GTDB-TK (genome classifications and separate pooled classifications) =================
+    ch_gtdbtk_summary = channel.empty()
+    ch_busco_genomes = DEREPLICATION.out.derep_dir
+    ch_busco_skipped = channel.empty()
     if (run_gtdbtk) {
-        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir)
+        GTDBTK_CLASSIFY(DEREPLICATION.out.derep_dir, 'gtdbtk/binned')
+        GTDBTK_CLASSIFY_UNBINNED(ch_pooled_dirs, 'gtdbtk/unbinned')
         ch_gtdbtk_summary = GTDBTK_CLASSIFY.out.summary
+
+        // Keep the genome classification join sample-keyed and independent of the pooled run.
+        ch_busco_routing = DEREPLICATION.out.derep_dir.join(ch_gtdbtk_summary, failOnDuplicate: true, failOnMismatch: true)
+        ch_busco_selector = channel.value(file("${projectDir}/bin/select_busco_genomes.py", checkIfExists: true))
+        SELECT_BUSCO_GENOMES(ch_busco_routing, ch_busco_selector)
+        ch_busco_genomes = SELECT_BUSCO_GENOMES.out.genomes
+        ch_busco_skipped = SELECT_BUSCO_GENOMES.out.skipped
+    } else {
+        log.warn 'GTDB-Tk is disabled. All representative bins will run through both CheckM2 and BUSCO without classification filtering.'
     }
 
-    // ================= 8. GVCLASS (all bin sets, including remag) =================
-    ch_gvclass_summary = Channel.empty()
+    // ================= 7. BUSCO (selected genomes and separate pooled input) =================
+    BUSCO_QC(ch_busco_genomes, 'busco/binned')
+    BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco/unbinned')
+
+    // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
+    ch_gvclass_summary = channel.empty()
     if (run_gvclass) {
-        GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir)
-        ch_gvclass_summary = GVCLASS_TAXONOMY.out.summary
+        ch_gvclass_summary = GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir, BINNING.out.unbinned)
     }
 
     // ================= fast mode: cmsearch instead of full taxonomy =================
-    ch_ssu_summary = Channel.empty()
+    ch_ssu_summary = channel.empty()
     if (run_ssu_screen) {
         if (params.fast_mode_tool == 'ssu_extract') {
             SSU_EXTRACT_ALL(ch_assembly)
@@ -240,23 +256,24 @@ workflow GENOME_PIPELINE {
 
     // ---- compiled QC + taxonomy spreadsheet ----
 
-    def no_file = file("NO_FILE")
+    ch_busco_for_report = BUSCO_QC.out.summary.mix(ch_busco_skipped)
+    ch_report_placeholder = DEREPLICATION.out.report_placeholder
 
     ch_gtdbtk_for_report = run_gtdbtk
         ? ch_gtdbtk_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        : ch_report_placeholder
     
     ch_gvclass_for_report = run_gvclass
         ? ch_gvclass_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        : ch_report_placeholder
     
     ch_ssu_for_report = run_ssu_screen
         ? ch_ssu_summary
-        : CHECKM2_QC.out.quality_report.map { root, quality_report -> tuple(root, no_file) }
+        : ch_report_placeholder
     
     ch_report_in = CHECKM2_QC.out.quality_report
         .join(DEREPLICATION.out.derep_dir)
-        .join(BUSCO_QC.out.summary)
+        .join(ch_busco_for_report)
         .join(ch_gtdbtk_for_report)
         .join(ch_gvclass_for_report)
         .join(ch_ssu_for_report)
@@ -285,6 +302,37 @@ workflow GENOME_PIPELINE {
 // it runs the genome pipeline defined above depending on
 // the config file and command line arguments.
 workflow {
+    def selected_profiles = (workflow.profile ?: '').split(',')*.trim()
+    def stub_profile = selected_profiles.contains('stub')
+    if (workflow.stubRun != stub_profile || (stub_profile && selected_profiles.size() != 1)) {
+        error('Run stub tests with both -profile stub and -stub-run, without additional profiles.')
+    }
+    if (stub_profile) {
+        if (params.install_all || params.install_software || params.install_databases) {
+            error('Installation options are unavailable in the stub profile.')
+        }
+        def test_dir = workflow.launchDir.toRealPath()
+        def test_marker = test_dir.resolve('.genome-pipeline-stub-fixture')
+        def output_dir = test_dir.resolve('results')
+        if (!java.nio.file.Files.isRegularFile(test_marker, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            !java.nio.file.Files.isDirectory(output_dir, java.nio.file.LinkOption.NOFOLLOW_LINKS) ||
+            file(params.outdir).toRealPath() != output_dir || params.publish_mode != 'copy') {
+            error('Launch stub tests from a prepared test directory and publish to its results directory in copy mode.')
+        }
+        def work_dir = workflow.workDir.toAbsolutePath().normalize()
+        if (work_dir.startsWith(output_dir) || work_dir.toRealPath().startsWith(output_dir)) {
+            error('The Nextflow work directory must be outside the stub test results directory.')
+        }
+        if (!workflow.preview) {
+            java.nio.file.Files.walk(output_dir).withCloseable { result_paths ->
+                result_paths.sorted(java.util.Comparator.reverseOrder()).forEach { result_path ->
+                    java.nio.file.Files.delete(result_path)
+                }
+            }
+            java.nio.file.Files.createDirectory(output_dir)
+        }
+    }
+
     // ================= INSTALLATION WORKFLOWS =================
     if (params.install_all) {
 
@@ -296,7 +344,7 @@ workflow {
 
     } else if (params.install_databases) {
 
-         ch_ready = Channel.fromList([
+         ch_ready = channel.fromList([
             'drep',
             'checkm2',
             'gtdbtk',

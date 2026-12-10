@@ -34,7 +34,8 @@ process GVCLASS_SETUP {
 
 
 /*
- * FNA_PREP prepares drep's output for GVCLASS. It breaks large bins into
+ * FNA_PREP prepares representative genomes and the pooled unbinned FASTA
+ * for GVClass. It breaks large inputs into
  * smaller sub-samples and splits bins into separate folders so that 
  * gvclass can run them on separate nodes, increasing capacity on high
  * compute systems.
@@ -46,7 +47,8 @@ process FNA_PREP {
     conda "${projectDir}/envs/genometools.yml"
 
     input:
-    tuple val(root), path(derep_dir)
+    tuple val(root), path(derep_dirs, stageAs: 'genome_query/*'),
+                     path(unbinned_fastas, stageAs: 'unbinned_query/*')
 
     output:
     tuple val(root), path("fna_prepped/*"), emit: fna_dirs
@@ -68,13 +70,13 @@ process FNA_PREP {
     total_bins=0
     split_count=0
 
-    bins=( "${derep_dir}"/*.fa )
+    bins=( genome_query/*/*.fa unbinned_query/*.fa )
 
     for bin in "\${bins[@]}"; do
         # record information about bins
         bin_name=\$(basename "\$bin")
         bin_stem="\${bin_name%.fa}"
-        size_mb=\$(du -m "\$bin" | cut -f1)
+        size_mb=\$(du -Lm "\$bin" | cut -f1)
 
         total_bins=\$((total_bins + 1))
 
@@ -94,12 +96,16 @@ process FNA_PREP {
 
             fragments=( "\$local_bin".* )
             n_parts=\${#fragments[@]}
+            if (( n_parts == 0 )); then
+                echo "GenomeTools produced no fragments for \$bin_name" >&2
+                exit 1
+            fi
 
-            # Rename fragments to valid FASTA extensions.
+            # Reserve a prefix that cannot collide with a canonical bin ID.
             part=0
             for fragment in "\${fragments[@]}"; do
                 part=\$((part + 1))
-                printf -v part_name '%s_part_%03d.fa' "\$bin_stem" "\$part"
+                printf -v part_name 'split-%s_part_%03d.fa' "\$bin_stem" "\$part"
                 mv "\$fragment" "\$split_dir/\$part_name"
             done
 
@@ -110,6 +116,10 @@ process FNA_PREP {
                 "${root}" "\$bin_name" \
                 "\${size_mb}MB" "\${n_parts} parts" \
                 >> subsampled_bins.tsv
+
+        elif [[ "\$bin_name" == unbinned.fa ]]; then
+            mkdir -p fna_prepped/unbinned
+            ln -s "\$(realpath "\$bin")" fna_prepped/unbinned/unbinned.fa
 
         # else -> (size_mb <= max_size_mb)
         # Move any smaller bins into groups according to max_bins_per_job parameter
@@ -140,6 +150,21 @@ process FNA_PREP {
     echo "Output directories:"
     find fna_prepped -mindepth 1 -maxdepth 1 -type d | sort
     """
+
+    stub:
+    """
+    set -euo pipefail
+    shopt -s nullglob
+    touch subsampled_bins.tsv
+    for genome in genome_query/*/*.fa; do
+        mkdir -p fna_prepped/group_001
+        touch "fna_prepped/group_001/\${genome##*/}"
+    done
+    for pooled in unbinned_query/*.fa; do
+        mkdir -p fna_prepped/unbinned
+        touch "fna_prepped/unbinned/\${pooled##*/}"
+    done
+    """
 }
 
 /*
@@ -154,8 +179,12 @@ process GVCLASS {
 
     publishDir {
         "${params.outdir}/${root}_gvclass/gvclass_out"
-    }, mode: params.publish_mode,
-       saveAs: { filename -> filename.replaceFirst(/^gvclass_/, '') }
+    }, mode: params.publish_mode, overwrite: false,
+       saveAs: { filename ->
+           def group_name = filename.replaceFirst(/^gvclass_/, '')
+           def category = group_name in ['unbinned', 'split_unbinned'] ? 'unbinned' : 'binned'
+           "${category}/${group_name}"
+       }
 
     input:
     tuple val(root), val(group), path(fna_dir)
@@ -175,11 +204,17 @@ process GVCLASS {
         -t ${task.cpus} \
         "\${task_dir}/${fna_dir}"
     """
+
+    stub:
+    """
+    mkdir -p "gvclass_${group}"
+    touch "gvclass_${group}/gvclass_summary.tsv"
+    """
 }
 
 process COLLECT_SUBSAMPLE_REPORT {
     label 'small'
-    publishDir "${params.outdir}", mode: params.publish_mode
+    publishDir "${params.outdir}", mode: params.publish_mode, overwrite: false
 
     input:
     path reports, stageAs: 'subsample_report??.tsv'
@@ -192,6 +227,11 @@ process COLLECT_SUBSAMPLE_REPORT {
     echo -e "sample\\tbin\\toriginal_size\\tparts" > gvclass_subsampled_bins_summary.tsv
     cat ${reports.join(' ')} >> gvclass_subsampled_bins_summary.tsv 2>/dev/null || true
     """
+
+    stub:
+    """
+    touch gvclass_subsampled_bins_summary.tsv
+    """
 }
 
 /*
@@ -203,7 +243,7 @@ process MERGE_GVCLASS {
     tag "$root"
     label 'small'
     publishDir { "${params.outdir}/${root}_gvclass" },
-        mode: params.publish_mode
+        mode: params.publish_mode, overwrite: false
 
     input:
     tuple val(root), path(gvclass_result_dirs,
@@ -219,25 +259,52 @@ process MERGE_GVCLASS {
 
     first=true
     for gvclass_result_dir in gvclass_results/*; do
-        # Append each GVClass summary to the merged summary, keeping the header only once
-        if \$first; then
-            head -n 1 "\$gvclass_result_dir/gvclass_summary.tsv" > gvclass_all_bins_summary.tsv
-            first=false
+        summary="\$gvclass_result_dir/gvclass_summary.tsv"
+        if [[ ! -f "\$summary" ]]; then
+            echo "Missing GVClass summary: \$summary" >&2
+            exit 1
+        fi
+        if [[ ! -s "\$summary" ]]; then
+            echo "Empty GVClass summary: \$summary" >&2
+            continue
         fi
 
-        tail -n +2 "\$gvclass_result_dir/gvclass_summary.tsv" >> gvclass_all_bins_summary.tsv
-
+        if \$first; then
+            head -n 1 "\$summary" > gvclass_all_bins_summary.tsv
+            first=false
+        fi
+        tail -n +2 "\$summary" >> gvclass_all_bins_summary.tsv
     done
+
+    if \$first; then
+        echo "No GVClass summary provided a header." >&2
+        exit 1
+    fi
+    """
+
+    stub:
+    """
+    touch gvclass_all_bins_summary.tsv
     """
 }
 
 workflow GVCLASS_TAXONOMY {
     take:
     derep_dir   // tuple(root, dir)
+    unbinned    // tuple(root, fasta, count)
 
     main:
-    ch_install_dir = Channel.value(file("${params.software_dir}/gvclass", checkIfExists: true).toAbsolutePath().toString())
-    FNA_PREP(derep_dir)
+    ch_unbinned_queries = unbinned
+        .filter { _root, _fasta, count -> count > 0 }
+        .map { root, fasta, _count -> tuple(root, fasta) }
+    ch_queries = derep_dir
+        .join(ch_unbinned_queries, remainder: true)
+        .map { root, genomes, pooled ->
+            tuple(root, genomes == null ? [] : [genomes], pooled == null ? [] : [pooled])
+        }
+
+    ch_install_dir = channel.value(file("${params.software_dir}/gvclass", checkIfExists: true).toAbsolutePath().toString())
+    FNA_PREP(ch_queries)
     // Record the number of groups expected for each sample.
     ch_gvclass_counts = FNA_PREP.out.fna_dirs.map { root, dirs ->
         def group_dirs = (dirs instanceof List) ? dirs : [dirs]
@@ -272,5 +339,5 @@ workflow GVCLASS_TAXONOMY {
     COLLECT_SUBSAMPLE_REPORT(FNA_PREP.out.subsampled.collect())
 
     emit:
-    summary     = MERGE_GVCLASS.out.summary   // feeds REPORT directly
+    MERGE_GVCLASS.out.summary   // feeds REPORT directly
 }
