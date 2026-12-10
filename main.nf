@@ -4,15 +4,16 @@
  *   1. MYLOASM            - long-read assembly
  *   2. MAPPING            - minimap2 + samtools sort/index
  *   3. BINNING            - MetaBAT2 (default), SemiBin2, or REMAG with reject rebinning
- *   4. DEREPLICATION      - dRep on genome candidates, separately for direct REMAG and secondary bins
- *   5. CHECKM2_QC         - quality metrics for all representatives and the pooled unbinned input
- *   6. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for all representatives and the unbinned input
- *   7. BUSCO_QC           - eukaryotic QC for representatives without bacterial assignment (assignment done with gtdb-Tk)
- *   8. GVCLASS_TAXONOMY   - taxonomy for all representatives and the pool
+ *   4. SSU_EXTRACT_ALL    - SSU screening for all bins and the unbinned contigs
+ *   5. DEREPLICATION      - dRep on genome candidates, separately for direct REMAG and secondary bins
+ *   6. CHECKM2_QC         - quality metrics for all representatives and the pooled unbinned input
+ *   7. GTDBTK_CLASSIFY    - bacterial/archaeal taxonomy for all representatives and the unbinned input
+ *   8. BUSCO_QC           - eukaryotic QC for representatives without bacterial assignment (assignment done with gtdb-Tk)
+ *   9. GVCLASS_TAXONOMY   - taxonomy for all representatives and the pool
  *
  * Unbinned contigs have separate tool outputs and bypass the genome BUSCO
  * filter. When GTDB-Tk is disabled, BUSCO is run on all genomes.
- * GTDB-Tk, GVClass and whole-assembly SSU screening have independent toggles.
+ * GTDB-Tk, GVClass and SSU screening have independent toggles.
  */
 
 nextflow.enable.dsl = 2
@@ -59,7 +60,7 @@ workflow GENOME_PIPELINE {
     def fast_mode       = (params.fast_mode instanceof Boolean) ? params.fast_mode : params.fast_mode.toString().trim().toLowerCase() == 'true'
     def run_gvclass     = (params.run_gvclass instanceof Boolean) ? params.run_gvclass : params.run_gvclass.toString().trim().toLowerCase() == 'true'
     def run_ssu_screen  = (params.run_ssu_screen instanceof Boolean) ? params.run_ssu_screen : params.run_ssu_screen.toString().trim().toLowerCase() == 'true'
-    def fast_mode_tool  = params.fast_mode_tool
+    def ssu_screen_tool  = params.ssu_screen_tool
 
     if (!(params.binner in ['metabat', 'semibin', 'remag'])) {
         error("params.binner must be 'metabat', 'semibin', or 'remag'. Got: '${params.binner}'")
@@ -74,12 +75,14 @@ workflow GENOME_PIPELINE {
     if (!(params.read_type in ['hifi', 'ont'])) {
         exit 1, "params.read_type must be 'hifi' or 'ont', got: '${params.read_type}'"
     }
-    if (!fast_mode && !(fast_mode_tool in ['ssu_extract', 'cmsearch'])) {
-        error("params.fast_mode_tool must be 'ssu_extract' or 'cmsearch'. Got: '${fast_mode_tool}'")
+    if (!(ssu_screen_tool in ['auto', 'ssu_extract', 'cmsearch'])) {
+        error("params.ssu_screen_tool must be 'auto', 'ssu_extract', or 'cmsearch'. Got: '${ssu_screen_tool}'")
+    }
+    if (ssu_screen_tool == 'auto') {
+        ssu_screen_tool = fast_mode ? 'cmsearch' : 'ssu_extract'
     }
 
     if (fast_mode) {
-        fast_mode_tool = 'cmsearch'
         run_gvclass    = false
         run_ssu_screen = true
     }
@@ -204,16 +207,44 @@ workflow GENOME_PIPELINE {
     // ================= 3. BINNING (metabat2 / semibin2 / remag) =================
     BINNING(ch_assembly_bam, params.binner, params.remag_reject_binner)
 
-    // ================= 4. DEREPLICATION (per sample and binner group) =================
+    // ================= 4. SSU Screening (SSUextract, CMsearch) =================
+    // Screen bins for ssu and the nonempty unbinned pool as soon as binning finishes.
+    // defined above auto: in fast_mode -> cmsearch', in regular mode -> 'ssu_extract'
+    ch_ssu_bin_summaries = channel.empty()
+    if (run_ssu_screen) {
+        ch_ssu_bin_inputs = BINNING.out.all_bins.flatMap { sample, _binner, bins ->
+            bins.collect { bin_fasta -> tuple(sample, "bins/${bin_fasta.baseName}", bin_fasta) }
+        }
+        ch_ssu_unbinned_inputs = BINNING.out.unbinned
+            .filter { _sample, _unbinned_fasta, contig_count -> contig_count > 0 }
+            .map { sample, unbinned_fasta, _contig_count -> tuple(sample, 'unbinned', unbinned_fasta) }
+        ch_ssu_inputs = ch_ssu_bin_inputs.mix(ch_ssu_unbinned_inputs)
+
+        if (ssu_screen_tool == 'ssu_extract') {
+            // Each bin or unbinned pool starts its own SSUextract Nextflow run
+            // and keeps its log, cache, and work files in its own task directory.
+            SSU_EXTRACT_ALL(ch_ssu_inputs)
+            ch_ssu_summaries = SSU_EXTRACT_ALL.out.summary
+        } else {
+            CMSEARCH_EUK(ch_ssu_inputs)
+            ch_ssu_summaries = CMSEARCH_EUK.out.summary
+        }
+        ch_ssu_bin_summaries = ch_ssu_summaries
+            .filter { _sample, output_subdir, _summary -> output_subdir != 'unbinned' }
+            .map { sample, _output_subdir, summary -> tuple(sample, summary) }
+            .groupTuple()
+    }
+
+    // ================= 5. DEREPLICATION (per sample and binner group) =================
     DEREPLICATION(BINNING.out.all_bins, drep_ignore_genome_quality)
 
     ch_pooled_dirs = BINNING.out.unbinned_dirs
 
-    // ================= 5. CHECKM2 (all representatives and separate pooled input) =================
+    // ================= 6. CHECKM2 (all representatives and separate pooled input) =================
     CHECKM2_QC(DEREPLICATION.out.derep_dir, 'checkm2/binned')
     CHECKM2_QC_UNBINNED(ch_pooled_dirs, 'checkm2/unbinned')
 
-    // ================= 6. GTDB-TK (genome classifications and separate pooled classifications) =================
+    // ================= 7. GTDB-TK (genome classifications and separate pooled classifications) =================
     ch_gtdbtk_summary = channel.empty()
     ch_busco_genomes = DEREPLICATION.out.derep_dir
     ch_busco_skipped = channel.empty()
@@ -232,26 +263,14 @@ workflow GENOME_PIPELINE {
         log.warn 'GTDB-Tk is disabled. All representative bins will run through both CheckM2 and BUSCO without classification filtering.'
     }
 
-    // ================= 7. BUSCO (selected genomes and separate pooled input) =================
+    // ================= 8. BUSCO (selected genomes and separate pooled input) =================
     BUSCO_QC(ch_busco_genomes, 'busco/binned')
     BUSCO_QC_UNBINNED(ch_pooled_dirs, 'busco/unbinned')
 
-    // ================= 8. GVCLASS (representative genomes and pooled unbinned contigs) =================
+    // ================= 9. GVCLASS (representative genomes and pooled unbinned contigs) =================
     ch_gvclass_summary = channel.empty()
     if (run_gvclass) {
         ch_gvclass_summary = GVCLASS_TAXONOMY(DEREPLICATION.out.derep_dir, BINNING.out.unbinned)
-    }
-
-    // ================= fast mode: cmsearch instead of full taxonomy =================
-    ch_ssu_summary = channel.empty()
-    if (run_ssu_screen) {
-        if (params.fast_mode_tool == 'ssu_extract') {
-            SSU_EXTRACT_ALL(ch_assembly)
-            ch_ssu_summary = SSU_EXTRACT_ALL.out.summary
-        } else {
-            CMSEARCH_EUK(ch_assembly)
-            ch_ssu_summary = CMSEARCH_EUK.out.summary
-        }
     }
 
     // ---- compiled QC + taxonomy spreadsheet ----
@@ -268,7 +287,7 @@ workflow GENOME_PIPELINE {
         : ch_report_placeholder
     
     ch_ssu_for_report = run_ssu_screen
-        ? ch_ssu_summary
+        ? ch_ssu_bin_summaries
         : ch_report_placeholder
     
     ch_report_in = CHECKM2_QC.out.quality_report

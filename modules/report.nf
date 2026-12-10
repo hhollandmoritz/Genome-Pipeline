@@ -9,7 +9,7 @@ process REPORT {
         path(busco_summary, stageAs: 'busco_summary/*'),
         path(gtdbtk_summary, stageAs: 'gtdbtk_summary/*'),
         path(gvclass_summary, stageAs: 'gvclass_summary/*'),
-        path(ssu_summary, stageAs: 'ssu_summary/*')
+        path(ssu_bin_summaries, stageAs: 'ssu_summary/*')
 
     output:
     path "${root}_bin_report.xlsx", emit: report
@@ -108,19 +108,19 @@ process REPORT {
     df["ssuextract_tax"] = "N/A"
     df["ssuextract_tax_reference"] = "N/A"
     df["SSU_seq"] = "N/A"
-    ssu = safe_read("${ssu_summary}", "SSU screening summary")
-    if ssu is not None and len(ssu) > 0:
-        for _, row in ssu.iterrows():
-            contig_id = str(row.get("contig_name", row.iloc[0]))
-            for bf in bin_fastas:
-                with open(bf) as fh:
-                    headers = [l[1:].split()[0] for l in fh if l.startswith(">")]
-                if contig_id in headers:
-                    bin_name = os.path.splitext(os.path.basename(bf))[0]
-                    df.loc[df["Bin"] == bin_name, "ssuextract_tax"] = row.get("taxonomy", "N/A")
-                    df.loc[df["Bin"] == bin_name, "ssuextract_tax_reference"] = row.get("reference_taxonomy", "N/A")
-                    df.loc[df["Bin"] == bin_name, "SSU_seq"] = row.get("query_sequence", "N/A")
-                    break
+    # Summary filenames retain the canonical bin ID from before dereplication.
+    for summary in glob.glob("ssu_summary/*.report.tsv"):
+        bin_id = os.path.basename(summary)[:-len(".report.tsv")]
+        representative = df["Bin"] == bin_id
+        if not representative.any() or os.path.getsize(summary) == 0:
+            continue
+        ssu_hits = safe_read(summary, "SSU screening summary")
+        if len(ssu_hits) > 0:
+            # Keep the existing workbook behavior of reporting the last hit.
+            last_hit = ssu_hits.iloc[-1]
+            df.loc[representative, "ssuextract_tax"] = last_hit.get("taxonomy", "N/A")
+            df.loc[representative, "ssuextract_tax_reference"] = last_hit.get("reference_taxonomy", "N/A")
+            df.loc[representative, "SSU_seq"] = last_hit.get("query_sequence", "N/A")
 
     df.insert(0, "Sample", "${root}")
     df.to_excel("${root}_bin_report.xlsx", index=False)

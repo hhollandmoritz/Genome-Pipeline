@@ -52,63 +52,82 @@ process SSUEXTRACT_SETUP {
 }
 
 process SSU_EXTRACT {
-    tag "$root"
+    tag "$root/$output_subdir"
     label 'ssuextract'
     conda "${projectDir}/envs/pixi_tools.yml"
-    publishDir { "${params.outdir}/${root}_ssuextract" }, mode: params.publish_mode
+    // Publish the tool's results directory as the bin or unbinned directory.
+    publishDir { "${params.outdir}/${root}_ssu/ssuextract" },
+        mode: params.publish_mode, saveAs: { name -> name == 'results' ? output_subdir : null }
 
     input:
-    tuple val(root), path(mylo_assembly)
+    tuple val(root), val(output_subdir), path(mylo_assembly)
     val install_dir
 
     output:
     tuple val(root), path("results"), emit: results_dir
-    tuple val(root), path("results/cmsearch_summary.tsv"), emit: summary, optional: true
-    path "results/extracted/*.fna", emit: extracted_fastas, optional: true
+    tuple val(root), val(output_subdir), path("${mylo_assembly.baseName}.report.tsv"), emit: summary
 
     script:
     def tree_flag = params.ssuextract_tree_classification ? '--tree_classification' : ''
     """
+    # SSUextract runs its own Nextflow pipeline. To prevent overwriting of logs for each
+    # bin and sample, start Nextflow from its shared installation directory but
+    # keep each bin or pool run's log, cache and work files in this task directory.
+    export NXF_LOG_FILE="\$PWD/ssuextract.nextflow.log"
+    export NXF_CACHE_DIR="\$PWD/ssuextract-cache"
+    export NXF_WORK="\$PWD/ssuextract-work"
     cd "${install_dir}"
     pixi run ssuextract -q "\$OLDPWD/${mylo_assembly}" --outdir "\$OLDPWD/results" ${tree_flag} \\
         --database_path "${params.db_dir}/ssuextract" \\
         --database_profile ${params.ssuextract_db_profile}
+
+    # Keep a report input for each successful task, including when no summary is emitted.
+    cd "\$OLDPWD"
+    if [ -f results/cmsearch_summary.tsv ]; then
+        cp results/cmsearch_summary.tsv "${mylo_assembly.baseName}.report.tsv"
+    else
+        : > "${mylo_assembly.baseName}.report.tsv"
+    fi
     """
 
     stub:
     """
     mkdir -p results/extracted
-    touch results/cmsearch_summary.tsv results/extracted/stub.fna
+    touch results/cmsearch_summary.tsv results/extracted/stub.fna "${mylo_assembly.baseName}.report.tsv"
     """
 }
 
 workflow SSU_EXTRACT_ALL {
     take:
-    assembly   // tuple(root, mylo_assembly)
+    ssu_screening_inputs   // tuple(sample, output subdirectory, input FASTA)
 
     main:
     ch_install_dir = channel.value(file("${params.software_dir}/ssuextract", checkIfExists: true).toAbsolutePath().toString())
-    SSU_EXTRACT(assembly, ch_install_dir)
+    // Each bin or pool uses the shared SSUextract installation and runs its own
+    // Nextflow pipeline with a task-local log, cache, and work directory.
+    SSU_EXTRACT(ssu_screening_inputs, ch_install_dir)
 
     emit:
     results_dir = SSU_EXTRACT.out.results_dir
     summary     = SSU_EXTRACT.out.summary
 }
 
-// ---- cmsearch + extraction, once per sample ----
+// ---- cmsearch + extraction, once per bin or unbinned pool ----
 process CMSEARCH {
-    tag "$root"
+    tag "$root/$output_subdir"
     label 'cmsearch'
     conda "${projectDir}/envs/infernal.yml"
-    publishDir "${params.outdir}", mode: params.publish_mode
+    publishDir { "${params.outdir}/${root}_ssu/cmsearch/${output_subdir}" },
+        mode: params.publish_mode, saveAs: { name -> name.endsWith('.report.tsv') ? null : name }
 
     input:
-    tuple val(root), path(mylo_assembly)
+    tuple val(root), val(output_subdir), path(mylo_assembly)
     path cm_file
 
     output:
     tuple val(root), path("${root}_extracted_ssu.fa"),         emit: ssu_fa
-    tuple val(root), path("${root}_cmsearch_summary.tsv"),     emit: summary
+    path "${root}_cmsearch_summary.tsv"
+    tuple val(root), val(output_subdir), path("${mylo_assembly.baseName}.report.tsv"), emit: summary
     path "${root}_ssu_hits.tblout",                            emit: tblout
 
     script:
@@ -143,17 +162,18 @@ process CMSEARCH {
         seq_only=\$(echo "\$seq" | grep -v "^>" | tr -d '\\n')
         echo -e "\${tgt}\\tEukaryota (SSU rRNA, RF01960 - no further classification)\\t\${seq_only}" >> ${root}_cmsearch_summary.tsv
     done
+    cp "${root}_cmsearch_summary.tsv" "${mylo_assembly.baseName}.report.tsv"
     """
 
     stub:
     """
-    touch "${root}_extracted_ssu.fa" "${root}_cmsearch_summary.tsv" "${root}_ssu_hits.tblout"
+    touch "${root}_extracted_ssu.fa" "${root}_cmsearch_summary.tsv" "${root}_ssu_hits.tblout" "${mylo_assembly.baseName}.report.tsv"
     """
 }
 
 workflow CMSEARCH_EUK {
     take:
-    assembly   // tuple(root, mylo_assembly)
+    ssu_screening_inputs   // tuple(sample, output subdirectory, input FASTA)
 
     main:
     // Tells user how to install db. If rfam_cm database isn't detected
@@ -173,7 +193,7 @@ workflow CMSEARCH_EUK {
     ch_model = channel.value(
         file(model_path, checkIfExists: true)
     )
-    CMSEARCH(assembly, ch_model)
+    CMSEARCH(ssu_screening_inputs, ch_model)
 
     emit:
     ssu_fa  = CMSEARCH.out.ssu_fa
